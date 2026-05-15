@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/georgebuilds/packrat/internal/storage"
 )
 
 type Dependency struct {
@@ -36,7 +38,10 @@ func (e *PluginError) Unwrap() error {
 // Execute runs a plugin and returns parsed results.
 // Exit codes: 0 = success, 1 = error, 2 = skip (returns empty result).
 func Execute(pluginName, repoPath, manifestFile, storageBase string) (*PluginResult, error) {
-	pluginPath := findPlugin(pluginName)
+	pluginPath, err := findPlugin(pluginName)
+	if err != nil {
+		return nil, &PluginError{pluginName, err}
+	}
 	if pluginPath == "" {
 		return nil, &PluginError{pluginName, fmt.Errorf("plugin not found")}
 	}
@@ -72,28 +77,53 @@ func Execute(pluginName, repoPath, manifestFile, storageBase string) (*PluginRes
 }
 
 // findPlugin searches for plugin in user dir, then built-in dir.
-// User plugins take precedence over built-in.
-func findPlugin(name string) string {
+// User plugins take precedence over built-in. The plugin name is validated as
+// a single safe path segment so that values containing "/" or ".." cannot be
+// used to execute arbitrary scripts outside the plugin directories.
+func findPlugin(name string) (string, error) {
+	if _, err := storage.SafeSegment(name); err != nil {
+		return "", fmt.Errorf("invalid plugin name %q: %w", name, err)
+	}
+
 	home, _ := os.UserHomeDir()
-	userPath := filepath.Join(home, ".packrat", "plugins", name+".sh")
-	if fileExists(userPath) && isExecutable(userPath) {
-		return userPath
+	if home != "" {
+		userPath := filepath.Join(home, ".packrat", "plugins", name+".sh")
+		if fileExists(userPath) && isExecutable(userPath) {
+			return userPath, nil
+		}
 	}
 
-	builtinPath := filepath.Join(getBuiltinPluginDir(), name+".sh")
-	if fileExists(builtinPath) && isExecutable(builtinPath) {
-		return builtinPath
+	builtinDir := getBuiltinPluginDir()
+	if builtinDir != "" {
+		builtinPath := filepath.Join(builtinDir, name+".sh")
+		if fileExists(builtinPath) && isExecutable(builtinPath) {
+			return builtinPath, nil
+		}
 	}
 
-	return ""
+	return "", nil
 }
 
+// getBuiltinPluginDir returns the directory packrat searches for built-in
+// plugin scripts. Resolution order:
+//
+//  1. PACKRAT_DEV_PLUGINS env var (explicit user override).
+//  2. <exeDir>/../share/packrat/plugins, the standard unix install layout.
+//
+// We deliberately do NOT fall back to <exeDir>/plugins: when packrat is
+// installed under e.g. /usr/local/bin, that path is world-relevant and any
+// user with write access could drop in a malicious script that runs as the
+// invoking user. Developers who want to run packrat against an in-tree
+// plugin set should set PACKRAT_DEV_PLUGINS explicitly.
 func getBuiltinPluginDir() string {
 	if devPath := os.Getenv("PACKRAT_DEV_PLUGINS"); devPath != "" {
 		return devPath
 	}
 
-	exe, _ := os.Executable()
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
 	exeDir := filepath.Dir(exe)
 
 	unixPath := filepath.Join(exeDir, "..", "share", "packrat", "plugins")
@@ -101,7 +131,7 @@ func getBuiltinPluginDir() string {
 		return unixPath
 	}
 
-	return filepath.Join(exeDir, "plugins")
+	return ""
 }
 
 func fileExists(path string) bool {

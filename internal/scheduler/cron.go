@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,7 +41,7 @@ func detectUnix() (*Status, error) {
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.Contains(line, "packrat") && strings.Contains(line, "sync") {
+		if isPackratSyncLine(line) {
 			interval := cronToInterval(line)
 			return &Status{
 				Enabled:  true,
@@ -81,8 +82,42 @@ func Enable(interval string) error {
 	return enableUnix(interval)
 }
 
+// readCrontab returns the current user's crontab contents. If no crontab is
+// installed for the user it returns ("", nil). Any other failure (permissions,
+// missing binary, transient error) is surfaced so callers do not blindly
+// overwrite an existing crontab.
+func readCrontab() (string, error) {
+	cmd := exec.Command("crontab", "-l")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.String(), nil
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok {
+		return "", fmt.Errorf("failed to read crontab: %w", err)
+	}
+	// "no crontab for <user>" is reported on stderr with exit code 1 across
+	// the common crontab implementations (vixie-cron, cronie, busybox, the
+	// macOS crontab). Treat that case as an empty crontab; everything else
+	// (permissions, transient errors, unexpected exit codes) is fatal so we
+	// never silently wipe an existing crontab we failed to read.
+	if exitErr.ExitCode() == 1 && strings.Contains(stderr.String(), "no crontab for") {
+		return "", nil
+	}
+	if stderr.Len() > 0 {
+		return "", fmt.Errorf("failed to read crontab: %s", strings.TrimSpace(stderr.String()))
+	}
+	return "", fmt.Errorf("failed to read crontab: %w", err)
+}
+
 func enableUnix(interval string) error {
-	cronExpr := intervalToCron(interval)
+	cronExpr, err := intervalToCron(interval)
+	if err != nil {
+		return err
+	}
 
 	packratPath, err := os.Executable()
 	if err != nil {
@@ -91,19 +126,16 @@ func enableUnix(interval string) error {
 
 	entry := fmt.Sprintf("%s %s sync --quiet", cronExpr, packratPath)
 
-	cmd := exec.Command("crontab", "-l")
-	existing, _ := cmd.Output()
-
-	var filtered []string
-	for _, line := range strings.Split(string(existing), "\n") {
-		if !strings.Contains(line, "packrat") || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			filtered = append(filtered, line)
-		}
+	existing, err := readCrontab()
+	if err != nil {
+		return err
 	}
+
+	filtered := filterPackratLines(existing)
 	filtered = append(filtered, entry)
 
 	newCrontab := strings.Join(filtered, "\n") + "\n"
-	cmd = exec.Command("crontab", "-")
+	cmd := exec.Command("crontab", "-")
 	cmd.Stdin = strings.NewReader(newCrontab)
 
 	if err := cmd.Run(); err != nil {
@@ -165,21 +197,21 @@ func Disable() error {
 }
 
 func disableUnix() error {
-	cmd := exec.Command("crontab", "-l")
-	existing, err := cmd.Output()
+	existing, err := readCrontab()
 	if err != nil {
+		return err
+	}
+	if existing == "" {
 		return nil // no crontab = nothing to disable
 	}
 
-	var filtered []string
-	for _, line := range strings.Split(string(existing), "\n") {
-		if !strings.Contains(line, "packrat") || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			filtered = append(filtered, line)
-		}
+	filtered := filterPackratLines(existing)
+	newCrontab := strings.Join(filtered, "\n")
+	if newCrontab != "" {
+		newCrontab += "\n"
 	}
 
-	newCrontab := strings.Join(filtered, "\n") + "\n"
-	cmd = exec.Command("crontab", "-")
+	cmd := exec.Command("crontab", "-")
 	cmd.Stdin = strings.NewReader(newCrontab)
 	return cmd.Run()
 }
@@ -193,20 +225,46 @@ func disableWindows() error {
 	return err
 }
 
-func intervalToCron(interval string) string {
+// isPackratSyncLine reports whether a crontab line is a packrat sync schedule
+// entry (as opposed to e.g. an unrelated comment merely mentioning packrat).
+func isPackratSyncLine(line string) bool {
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		return false
+	}
+	return strings.Contains(line, "packrat sync")
+}
+
+// filterPackratLines removes any existing packrat-sync entries from a crontab
+// blob and drops the trailing blank line that strings.Split would otherwise
+// introduce on a "\n"-terminated input.
+func filterPackratLines(crontab string) []string {
+	var out []string
+	for _, line := range strings.Split(crontab, "\n") {
+		if line == "" {
+			continue
+		}
+		if isPackratSyncLine(line) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func intervalToCron(interval string) (string, error) {
 	switch interval {
 	case "hourly":
-		return "0 * * * *"
+		return "0 * * * *", nil
 	case "6h":
-		return "0 */6 * * *"
+		return "0 */6 * * *", nil
 	case "12h":
-		return "0 */12 * * *"
+		return "0 */12 * * *", nil
 	case "daily":
-		return "0 0 * * *"
+		return "0 0 * * *", nil
 	case "weekly":
-		return "0 0 * * 0"
+		return "0 0 * * 0", nil
 	default:
-		return interval // pass through raw cron expressions
+		return "", fmt.Errorf("unsupported interval %q (expected one of: hourly, 6h, 12h, daily, weekly)", interval)
 	}
 }
 
