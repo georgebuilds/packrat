@@ -1,176 +1,271 @@
-# Packrat Development Agents
+# Packrat — Agent / Contributor Notes
 
-## Project Overview
+This file is for anyone (human or agent) working on the packrat codebase.
+It describes the architecture, manifest schema, on-disk layout, and the
+sharp edges that are easy to trip over.
 
-**Packrat** is a Go-based TUI tool for maintaining local archival mirrors of public Git repositories, with planned support for OpenStreetMap region data and Wikipedia pages. Core philosophy: declarative manifest-driven sync with interactive terminal UI.
-
-**Primary use case:** Personal disaster recovery / archival for critical open-source dependencies.
-
-**Tech stack:**
-- Go 1.21+
-- bubbletea for TUI framework (from start - TUI-first design)
-- Git bare repositories for storage
-- TOML for manifest format
-- IPFS gateway fetching (curl-based, no daemon required)
+For a user-facing intro, see [README.md](README.md).
 
 ---
 
-## Agent Roles
+## Project overview
 
-### 🏗️ Scaffolder
-**Trigger:** Initial project setup, new major features  
-**Responsibilities:**
-- Create Go module structure
-- Set up CI/CD scaffolding
-- Define directory layout and conventions
-- Initialize manifest schema (TOML)
+Packrat is a Go CLI/TUI that maintains local archival mirrors of declared
+upstream content. The user edits a single TOML manifest at
+`~/.packrat/packrat.toml`; `packrat sync` (CLI or scheduled) reconciles
+the storage tree against it. The TUI is the primary interactive surface
+and is implemented with bubbletea.
 
-**Key decisions:**
-- Storage path convention: 
-  - Git mirrors: `{storage_base}/mirrors/{host}/{org}/{repo}.git`
-  - IPFS snapshots: `{storage_base}/snapshots/{cid}/`
-  - User configurable via manifest or first-run prompt (NAS-friendly)
-- Manifest location: `~/.packrat/packrat.toml` (separate from data storage)
-- Bare repos only (no working trees)
-- IPFS downloads via gateway (https://ipfs.io) with local daemon fallback
-
-### 🔧 Core Developer
-**Trigger:** Feature implementation, business logic  
-**Responsibilities:**
-- Git clone/fetch/prune operations
-- IPFS snapshot fetching (gateway + optional local daemon)
-- Manifest parsing and validation
-- Sync orchestration (multi-repo, multi-snapshot, incremental)
-- OSM region resolution (Nominatim API, bbox handling)
-- Wikipedia page monitoring
-
-**Code standards:**
-- Clean architecture: separate `internal/git`, `internal/ipfs`, `internal/osm`, `internal/wiki` packages
-- Error wrapping with context
-- Structured logging (zerolog or similar)
-
-### 🎨 TUI Developer
-**Trigger:** All UI work - starting from initial scaffold  
-**Responsibilities:**
-- bubbletea models and views (from day 1)
-- First-run setup wizard (storage path selection, manifest initialization)
-- Repo/snapshot list navigation
-- Status display (last sync, disk usage, errors)
-- Interactive ASCII map selector for OSM regions
-- Progress indicators for sync operations
-- Inline help/keybinding display
-
-**Design constraints:**
-- Works in 80x24 terminal minimum
-- Keyboard-first navigation (vim-style hints preferred)
-- No mouse required
-- TUI-first design: all commands available via interactive mode
-- First-run experience: prompt for storage base directory, offer common defaults (/mnt/nas, ~/packrat-data, etc)
-
-### 📝 Documentation Writer
-**Trigger:** After feature completion, before releases  
-**Responsibilities:**
-- README.md with quickstart
-- CLI help text
-- Manifest schema reference
-- Architecture decision records (ADRs) for major choices
+**Primary use case:** personal disaster recovery / offline archive for
+critical open-source dependencies, datasets, and reference content.
 
 ---
 
-## Communication Protocols
+## Tech stack
 
-### Context Handoff Format
-When passing work between agents, use this structure:
+- **Go** — `go 1.26.3` (see `go.mod`); module path
+  `github.com/georgebuilds/packrat`.
+- **TUI** — `github.com/charmbracelet/bubbletea` + `bubbles` + `lipgloss`.
+- **TOML** — `github.com/BurntSushi/toml` for the manifest.
+- **Feeds** — `github.com/mmcdole/gofeed` for RSS/Atom parsing.
+- **SQLite** — `modernc.org/sqlite` (pure-Go, no CGO) for per-source
+  metadata stores (OSM regions, Wikipedia snapshots, RSS items).
+- **HTTP** — standard library `net/http`. IPFS fetching uses the public
+  gateway (`https://ipfs.io`) with a local-daemon (`127.0.0.1:8080`)
+  probe and fallback. No `curl` dependency.
+- **Git** — shells out to the system `git` binary; LFS support requires
+  `git-lfs` on `PATH`.
+- **Release** — GoReleaser builds `cmd/packrat` for linux/darwin/windows
+  on amd64/arm64. Artifacts: tarballs, deb/rpm via `nfpms`, Homebrew tap,
+  Chocolatey.
 
-```markdown
-**Task:** [One-line description]
-**Completed:** [What was done]
-**Next Agent:** [Who should pick this up]
-**Context:**
-- [Key decision 1]
-- [Key decision 2]
-**Open Questions:**
-- [Anything blocking or needs input]
+CGO is disabled (`CGO_ENABLED=0`); everything cross-compiles cleanly.
+
+---
+
+## CLI binaries
+
+Only `cmd/packrat` is released. The others are developer / debugging
+single-source runners that share the same internal packages.
+
+| Binary             | Purpose                                                    | Released? |
+| ------------------ | ---------------------------------------------------------- | --------- |
+| `cmd/packrat`      | User-facing TUI + `add` / `sync` / `version` subcommands.  | Yes       |
+| `cmd/packrat-deps` | Dependency-plugin runner for a single repo from manifest.  | No        |
+| `cmd/packrat-sync` | Git-only sync of all manifest repos with verbose output.   | No        |
+| `cmd/packrat-ipfs` | IPFS-only sync of all manifest snapshots.                  | No        |
+| `cmd/packrat-osm`  | OSM-only sync of all manifest regions.                     | No        |
+| `cmd/packrat-rss`  | RSS/Atom-only sync of all manifest feeds.                  | No        |
+| `cmd/packrat-wiki` | Wikipedia-only archival of all manifest pages.             | No        |
+
+`packrat sync` runs Git + IPFS + Wikipedia + RSS. **OSM is not included
+in the unified sync today** — it can only be triggered from the OSM map
+screen in the TUI or via `packrat-osm`. This is a latent gap rather than
+a deliberate decision (see Open issues).
+
+---
+
+## Package architecture (`internal/`)
+
+| Package      | Responsibility                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| `cli`        | Tiny shared helpers (`FormatBytes`, manifest-path lookup, banner). Used only by `cmd/*` binaries. |
+| `config`     | Manifest schema + atomic load/write with a sibling `O_CREATE|O_EXCL` lockfile. `AddRepo` helper. |
+| `deps`       | Dependency-resolution orchestrator. Wraps `plugins.DetectPlugins`/`Execute`. Bare-mirror limitation. |
+| `git`        | Bare-mirror `clone --mirror` / `fetch --prune --all`, optional LFS, per-repo `SyncResult` aggregation. IO redirectable via `SyncOpts` so TUI doesn't corrupt the alt-screen. |
+| `ipfs`       | Snapshot fetch via local-daemon-then-public-gateway, atomic temp-file + rename, sidecar `metadata.json`. CIDv0-safe URL parsing. |
+| `osm`        | Geofabrik index lookup, PBF download, per-region SQLite (`region.db`), tile renderer + ASCII map renderer for TUI region selector. |
+| `wiki`       | Page-content fetch (delegates to `internal/web`), Wikipedia search API for the TUI picker.       |
+| `web`        | Generic URL snapshot: SHA-256 content hashing, change detection, SQLite (`archive.db`) of past snapshots. Used by `wiki`. |
+| `rss`        | Feed parsing via `gofeed`, dedup by item GUID, content body persisted as HTML, SQLite (`feed.db`). |
+| `plugins`    | Plugin discovery (`~/.packrat/plugins` ⇒ `<prefix>/share/packrat/plugins`), JSON-over-stdout exec contract. `PACKRAT_DEV_PLUGINS` overrides built-in lookup. Plugin names are validated against `storage.SafeSegment`. |
+| `scheduler`  | crontab edits on Unix, `schtasks` on Windows. Manages a single packrat-owned schedule line/task. |
+| `storage`    | `Slugify`, `SafeSegment`, `MirrorPath`, `SnapshotPath`. The single source of truth for path conventions. Defense-in-depth for path-traversal. |
+| `ui`         | All bubbletea models: welcome wizard, main menu, repo list, add-repo form, wiki/rss lists, sync screen, OSM ASCII map, settings (schedule toggle). |
+
+---
+
+## Manifest schema
+
+Defined in `internal/config/manifest.go`. A working example with every
+section populated is in `testdata/packrat.toml.example`. Top-level
+sections: `settings`, `[[repos]]`, `[[snapshots]]`, `[[wiki_pages]]`,
+`[[feeds]]`, `[[osm_regions]]`.
+
+Key fields and current behaviour:
+
+- `repos.branches []string` — parsed but **not honoured** by `git.Clone`.
+  Mirrors are always full `--mirror`. `git.CloneWithOpts` prints a warning
+  when this field is set. See the `TODO(phase2)` in `internal/git/mirror.go`.
+- `repos.lfs bool` — runs `git lfs install --skip-repo` + `git lfs fetch
+  --all`. `Fetch` auto-detects an existing `lfs/` directory even if the
+  manifest flag is unset.
+- `repos.resolve_deps` / `repos.dependency_plugins` — wire dependency
+  resolution; see "Plugins" below.
+- `feeds.type` is informational; gofeed sniffs the actual format.
+- `osm_regions` with `source = "geofabrik"` and no `url` triggers a
+  catalogue lookup (`FindRegion`). bbox fields are optional and currently
+  left at zero for geofabrik entries; only custom regions populate them.
+
+---
+
+## Storage layout
+
+All paths are relative to `settings.storage_base` (e.g.
+`/mnt/nas/packrat`). Owned and shaped by `internal/storage/paths.go`:
+
+```
+{base}/
+├── mirrors/{host}/{org}/{repo}.git         # bare git mirrors
+├── snapshots/{cid}/
+│   ├── content                             # raw IPFS payload
+│   └── metadata.json                       # url, cid, fetched_at, size, gateway_used
+├── osm/{slug(name)}/
+│   ├── {slug}.osm.pbf                      # PBF extract
+│   └── region.db                           # SQLite: regions table
+├── wikipedia/{slug(name)}/
+│   ├── content/{unixnano}-{rand}.html      # per-fetch HTML snapshots
+│   └── archive.db                          # SQLite: snapshots table (url, hash, size, ...)
+└── feeds/{slug(name)}/
+    ├── items/{unixnano}-{slug(title)}.html # per-item content bodies
+    └── feed.db                             # SQLite: items table (guid PK, hash, ...)
 ```
 
-### File Locations
-- `/cmd/packrat/main.go` - CLI entrypoint (launches bubbletea app)
-- `/internal/` - Private application code (not importable)
-  - `/internal/git/` - Git mirroring operations
-  - `/internal/ipfs/` - IPFS snapshot fetching
-  - `/internal/ui/` - bubbletea TUI components
-  - `/internal/config/` - Manifest parsing
-  - `/internal/storage/` - Path conventions
-- `/pkg/` - Public libraries (if any, prefer internal)
-- `/testdata/` - Test fixtures (manifests, mock repos)
-- `/.packrat/` - Local dev runtime directory (gitignored)
+The slug function is at most 80 bytes, ASCII `[a-z0-9-]`, trimmed of
+boundary dashes, never empty. `SafeSegment` is used as a paranoid check
+before any path is written, blocking `.`, `..`, leading-`.`, slashes,
+and NUL bytes.
 
 ---
 
-## Feature Roadmap
+## Plugins
 
-### Phase 1: MVP (Git + IPFS + Basic TUI)
-- [x] Project scaffold
-- [ ] First-run setup wizard (storage path selection)
-- [ ] Manifest parser (Git repos + IPFS snapshots)
-- [ ] Single repo clone to bare mirror
-- [ ] IPFS snapshot fetch (gateway with local daemon fallback)
-- [ ] Multi-repo/snapshot sync command
-- [ ] Basic bubbletea TUI (list view, status, sync trigger)
-- [ ] Status reporting (in TUI and via CLI flag)
+The dependency-resolution system is built around small shell scripts that
+write a JSON envelope to stdout. Built-in plugins (`plugins/{npm,cargo,go-mod}.sh`)
+ship in the release tarball under `plugins/*.sh` and are installed to
+`<prefix>/share/packrat/plugins/` by the homebrew/deb/rpm specs and to
+`~/.packrat/plugins/` by `install.sh`.
 
-### Phase 2: OSM Support
-- [ ] Nominatim region resolution
-- [ ] Bbox coord input
-- [ ] Interactive ASCII map selector
-- [ ] Geofabrik extract download
-- [ ] Regional update tracking
+Lookup order in `internal/plugins/executor.go`:
 
-### Phase 3: Wikipedia
-- [ ] Page list in manifest
-- [ ] HTML snapshot fetch
-- [ ] Diff detection (hash-based)
-- [ ] Archive rotation
+1. `$PACKRAT_DEV_PLUGINS` if set (developer override).
+2. `~/.packrat/plugins/{name}.sh` (user override).
+3. `<exe-dir>/../share/packrat/plugins/{name}.sh` (system install).
 
----
+There is intentionally **no** `<exe-dir>/plugins/` fallback: if packrat
+lives in `/usr/local/bin`, that sibling path would be world-relevant.
 
-## Constraints and Non-Goals
+Plugin contract:
 
-**Constraints:**
-- TUI-first: interactive mode is primary interface, CLI flags secondary
-- No GUI (terminal UI only, exception: ASCII map rendering)
-- No database (manifest file is source of truth)
-- No network calls during normal operation (sync is explicit)
-- No auto-discovery (user declares what to archive)
-- IPFS: gateway-first (no daemon required), local daemon as optimization
+- Inputs (env): `PACKRAT_REPO_PATH`, `PACKRAT_MANIFEST_FILE`,
+  `PACKRAT_STORAGE_BASE`.
+- Output (stdout JSON): `{"dependencies": [{source, name, version, url?}]}`.
+- Exit codes: `0` success, `1` error (stderr surfaces to caller), `2`
+  skip (treated as empty result).
 
-**Non-Goals:**
-- Full Git forge mirroring (not competing with Gitea/Forgejo)
-- Dependency graph resolution (not a package manager)
-- Version pinning or SemVer tracking
-- Multi-user or server mode
+`packrat-deps <repo-url>` runs detection + execution end-to-end for one
+manifest repo. Bare mirrors have no working tree, so detection currently
+finds nothing — see `ErrBareMirrorNoWorktree` in `internal/deps/resolver.go`.
 
 ---
 
-## Current State
+## Scheduling
 
-**Active Branch:** main  
-**Last Updated:** 2026-05-15  
-**Next Milestone:** Phase 1 complete
-
-**Open Decisions:**
-- ASCII map library choice (termui vs bubbletea-only)
-- IPFS local daemon detection strategy (process check vs API ping)
-- OSM data format preference (PBF vs XML)
-- Wikipedia snapshot format (raw HTML vs Markdown conversion)
+`internal/scheduler/cron.go` writes a single `packrat sync --quiet` line
+to the user's crontab (Unix) or creates a task named `Packrat-Sync` with
+`schtasks` (Windows). Presets: `hourly`, `6h`, `12h`, `daily`, `weekly`.
+A custom-cron entry is detected and surfaced as `Interval: "custom"`,
+but the UI only writes presets. Existing crontab lines that look like
+packrat-sync entries are stripped on update so a misconfigured upgrade
+can't leave two scheduled copies.
 
 ---
 
-## Testing Strategy
+## Test strategy
 
-**Unit tests:** Standard `go test` with table-driven tests  
-**Integration tests:** Test against real Git repos in `testdata/`  
-**TUI tests:** bubbletea's test helpers for model updates  
-**Manual tests:** `./packrat` against actual GitHub repos before release
+Coverage today is light. Honest summary:
 
-**Coverage target:** 70%+ for core logic, TUI can be lower
+| Area                  | Status                                                       |
+| --------------------- | ------------------------------------------------------------ |
+| `internal/storage`    | Decent unit coverage (`paths_test.go`) — slugify, traversal. |
+| `internal/git`        | One smoke test (skipped without `PACKRAT_INTEGRATION=1`) plus two pure-Go tests for skip/error paths. |
+| Everything else       | No tests.                                                    |
+
+If you're adding logic to `ipfs`, `web`, `rss`, `osm`, `scheduler`, or
+`plugins`, add unit tests in the same package — there's no shared test
+harness to learn first.
+
+Run tests:
+
+```bash
+go test ./...                                       # fast, no network
+PACKRAT_INTEGRATION=1 go test ./internal/git/ -v    # live git clone
+```
+
+---
+
+## Build / release
+
+```bash
+go build -o /tmp/packrat ./cmd/packrat
+goreleaser release --snapshot --clean   # local artifact build
+```
+
+The release pipeline is GitHub Actions; `.goreleaser.yaml` is the source
+of truth. `scripts/setup-homebrew-tap-secret.sh` is for one-time PAT
+configuration of the homebrew tap.
+
+---
+
+## Open issues / known sharp edges
+
+These are the things a future contributor (or audit pass) is most likely
+to hit. They're either explicit `TODO`s in the code or unresolved gaps
+spotted while writing this doc.
+
+- **`packrat sync` does not run OSM.** Both `cmd/packrat/main.go` and
+  `internal/ui/sync.go` orchestrate git/ipfs/wiki/rss but skip
+  `osm.Sync`. The OSM regions in the manifest only get fetched from the
+  TUI's OSM map screen or via the dev-only `packrat-osm` binary.
+- **`repos.branches` is parsed but ignored.** `git.CloneWithOpts` warns
+  and falls through to full `--mirror`. Implementing this needs
+  `--single-branch` + per-branch fetch refspecs and a way to migrate
+  already-mirrored bare repos.
+- **Dependency resolution does not work on bare mirrors.** `deps.Resolve`
+  surfaces `ErrBareMirrorNoWorktree` when asked, because plugin
+  detection inspects on-disk manifest files. Either checkout a temp
+  worktree or pivot to `git ls-tree` + `git show HEAD:<path>`.
+- **IPFS directory CIDs are not supported.** `ipfs.Download` writes a
+  single flat `content` file. A directory CID will land as a useless
+  blob. `TODO(phase2)` in `internal/ipfs/fetch.go`.
+- **OSM region bbox is never populated for Geofabrik regions.** Geometry
+  is captured as raw JSON in `geofabrikFeature.Geometry` but not parsed;
+  `regionFromFeature` leaves all bbox fields at zero. This means the
+  `regions` table stores zero-bbox rows for any Geofabrik-sourced entry.
+- **`packrat add` requires an existing manifest** (the TUI wizard
+  creates it on first run). Running `packrat add` before ever launching
+  the TUI returns `manifest not found … run packrat to complete setup
+  first`.
+- **No structured logging.** Everything is `fmt.Fprintf` to stdout/
+  stderr or captured into per-result `Output` strings. Fine for a CLI;
+  if anything starts running long-lived, revisit.
+
+---
+
+## Non-goals
+
+- Full Git forge mirroring (Gitea/Forgejo own that space).
+- Package-manager-style dependency graph resolution / version pinning.
+- Multi-user or server mode.
+- A non-TUI GUI (terminal only; ASCII map is the closest it gets).
+
+---
+
+## Pointers for new contributors
+
+Read this file, then `internal/config/manifest.go` and
+`internal/storage/paths.go` — together they define everything the rest
+of the codebase manipulates. After that, the per-source packages
+(`git`, `ipfs`, `osm`, `wiki`, `rss`) all follow the same shape: a
+`Sync(manifestPath) ([]Result, error)` entrypoint, structured errors,
+and atomic-write + sqlite (where applicable) for durability.
