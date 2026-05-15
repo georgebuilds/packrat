@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/georgebuilds/packrat/internal/config"
+	"github.com/georgebuilds/packrat/internal/storage"
 )
 
 // Sync loads the manifest at manifestPath and downloads all enabled OSM regions.
@@ -15,68 +16,48 @@ func Sync(manifestPath string) ([]DownloadResult, error) {
 	}
 
 	var results []DownloadResult
-
 	for _, osmRegion := range manifest.OSMRegions {
 		if !osmRegion.Enabled {
 			continue
 		}
+		results = append(results, syncRegion(manifest.Settings.StorageBase, osmRegion))
+	}
+	return results, nil
+}
 
-		regionDir := filepath.Join(manifest.Settings.StorageBase, "osm", slugify(osmRegion.Name))
-		if err := os.MkdirAll(regionDir, 0o755); err != nil {
-			results = append(results, DownloadResult{
-				Region: Region{Name: osmRegion.Name},
-				Action: "skipped",
-				Error:  err,
-			})
-			continue
-		}
-
-		db, err := InitDB(filepath.Join(regionDir, "region.db"))
-		if err != nil {
-			results = append(results, DownloadResult{
-				Region: Region{Name: osmRegion.Name},
-				Action: "skipped",
-				Error:  err,
-			})
-			continue
-		}
-		defer db.Close()
-
-		region := Region{
-			Name:   osmRegion.Name,
-			MinLat: osmRegion.MinLat,
-			MinLng: osmRegion.MinLng,
-			MaxLat: osmRegion.MaxLat,
-			MaxLng: osmRegion.MaxLng,
-			Source: osmRegion.Source,
-			URL:    osmRegion.URL,
-		}
-
-		if region.Source == "geofabrik" && region.URL == "" {
-			resolved, err := FindRegion(region.Name)
-			if err != nil {
-				results = append(results, DownloadResult{
-					Region: region,
-					Action: "skipped",
-					Error:  err,
-				})
-				continue
-			}
-			region.URL = resolved.URL
-		}
-
-		result, err := Download(region, regionDir, db)
-		if err != nil {
-			results = append(results, DownloadResult{
-				Region: region,
-				Action: "skipped",
-				Error:  err,
-			})
-			continue
-		}
-
-		results = append(results, *result)
+func syncRegion(storageBase string, osmRegion config.OSMRegion) DownloadResult {
+	region := Region{
+		Name:   osmRegion.Name,
+		MinLat: osmRegion.MinLat,
+		MinLng: osmRegion.MinLng,
+		MaxLat: osmRegion.MaxLat,
+		MaxLng: osmRegion.MaxLng,
+		Source: osmRegion.Source,
+		URL:    osmRegion.URL,
 	}
 
-	return results, nil
+	regionDir := filepath.Join(storageBase, "osm", storage.Slugify(osmRegion.Name))
+	if err := os.MkdirAll(regionDir, 0o755); err != nil {
+		return DownloadResult{Region: region, Action: "skipped", Error: err}
+	}
+
+	db, err := InitDB(filepath.Join(regionDir, "region.db"))
+	if err != nil {
+		return DownloadResult{Region: region, Action: "skipped", Error: err}
+	}
+	defer db.Close()
+
+	if region.Source == "geofabrik" && region.URL == "" {
+		resolved, err := FindRegion(region.Name)
+		if err != nil {
+			return DownloadResult{Region: region, Action: "skipped", Error: err}
+		}
+		region.URL = resolved.URL
+	}
+
+	result, err := Download(region, regionDir, db)
+	if err != nil {
+		return DownloadResult{Region: region, Action: "skipped", Error: err}
+	}
+	return *result
 }

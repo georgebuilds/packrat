@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -16,8 +17,14 @@ type GeoResult struct {
 	Lng  float64
 }
 
+var (
+	geocodeMu       sync.Mutex
+	geocodeLastCall time.Time
+)
+
 // Geocode searches for a place name using the Nominatim API.
-// Nominatim requires at most 1 request per second; this call sleeps 1 s before fetching.
+// Nominatim requires at most 1 request per second; consecutive calls are
+// throttled accordingly.
 func Geocode(query string) ([]GeoResult, error) {
 	params := url.Values{
 		"q":      {query},
@@ -32,10 +39,16 @@ func Geocode(query string) ([]GeoResult, error) {
 	}
 	req.Header.Set("User-Agent", "Packrat/1.0 (OSM archival tool; github.com/georgebuilds/packrat)")
 
-	time.Sleep(1 * time.Second)
+	geocodeMu.Lock()
+	if !geocodeLastCall.IsZero() {
+		if wait := time.Second - time.Since(geocodeLastCall); wait > 0 {
+			time.Sleep(wait)
+		}
+	}
+	geocodeLastCall = time.Now()
+	geocodeMu.Unlock()
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

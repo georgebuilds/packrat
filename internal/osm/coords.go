@@ -4,6 +4,12 @@ import (
 	"math"
 )
 
+// Web Mercator latitude limits. Beyond these the projection diverges.
+const (
+	mercatorMaxLat = 85.05112878
+	mercatorMinLat = -85.05112878
+)
+
 // LatLng represents a geographic coordinate
 type LatLng struct {
 	Lat float64
@@ -18,10 +24,11 @@ type BoundingBox struct {
 	MaxLng float64
 }
 
-// AreaKm2 calculates the approximate area in square kilometers
+// AreaKm2 calculates the approximate area in square kilometers.
+// Uses absolute differences so an inverted bbox returns a non-negative area.
 func (bb BoundingBox) AreaKm2() float64 {
-	latDiff := bb.MaxLat - bb.MinLat
-	lngDiff := bb.MaxLng - bb.MinLng
+	latDiff := math.Abs(bb.MaxLat - bb.MinLat)
+	lngDiff := math.Abs(bb.MaxLng - bb.MinLng)
 
 	centerLat := (bb.MinLat + bb.MaxLat) / 2.0
 	latRad := centerLat * math.Pi / 180.0
@@ -40,8 +47,40 @@ func (bb BoundingBox) Center() LatLng {
 	}
 }
 
-// LatLngToTile converts geographic coordinates to tile coordinates
+// NormalizeLng wraps a longitude into the [-180, 180] range.
+func NormalizeLng(lng float64) float64 {
+	if math.IsNaN(lng) || math.IsInf(lng, 0) {
+		return 0
+	}
+	for lng > 180 {
+		lng -= 360
+	}
+	for lng < -180 {
+		lng += 360
+	}
+	return lng
+}
+
+// ClampLat clamps a latitude to the Web Mercator valid range.
+func ClampLat(lat float64) float64 {
+	if math.IsNaN(lat) {
+		return 0
+	}
+	if lat > mercatorMaxLat {
+		return mercatorMaxLat
+	}
+	if lat < mercatorMinLat {
+		return mercatorMinLat
+	}
+	return lat
+}
+
+// LatLngToTile converts geographic coordinates to tile coordinates.
+// Inputs are normalized/clamped to the Web Mercator valid range.
 func LatLngToTile(lat, lng float64, zoom int) (x, y int) {
+	lat = ClampLat(lat)
+	lng = NormalizeLng(lng)
+
 	n := math.Pow(2, float64(zoom))
 
 	x = int((lng + 180.0) / 360.0 * n)

@@ -7,7 +7,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/nfnt/resize"
 )
 
@@ -302,12 +301,17 @@ func RenderGrid(grid [][]image.Image, termWidth, termHeight int, mode ColorMode)
 	}
 
 	tileSize := 256
-	for r := 0; r < rows && tileSize == 256; r++ {
+	for r := 0; r < rows; r++ {
+		found := false
 		for c := 0; c < cols; c++ {
 			if grid[r][c] != nil {
 				tileSize = grid[r][c].Bounds().Dx()
+				found = true
 				break
 			}
+		}
+		if found {
+			break
 		}
 	}
 
@@ -328,23 +332,6 @@ func RenderGrid(grid [][]image.Image, termWidth, termHeight int, mode ColorMode)
 	}
 
 	return RenderToTerminal(composite, termWidth, termHeight, mode)
-}
-
-// RenderWithSelection overlays a selection indicator on an already-rendered map.
-func RenderWithSelection(baseMap string, bbox *BoundingBox, mapCenter LatLng, zoom int, termWidth, termHeight int) string {
-	if bbox == nil {
-		return baseMap
-	}
-
-	lines := strings.Split(baseMap, "\n")
-	if len(lines) > 2 && len(lines[1]) > 20 {
-		overlay := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("226")).
-			Render("╔═══ SELECTION ═══╗")
-		lines[1] = overlay + lines[1][20:]
-	}
-
-	return strings.Join(lines, "\n")
 }
 
 func fillRect(dst *image.RGBA, x, y, w, h int, c color.Color) {

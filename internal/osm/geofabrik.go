@@ -34,7 +34,11 @@ type geofabrikProperties struct {
 
 // FetchGeofabrikIndex downloads the Geofabrik region catalogue.
 func FetchGeofabrikIndex() (*geofabrikIndex, error) {
-	resp, err := http.Get(geofabrikIndexURL)
+	req, err := http.NewRequest("GET", geofabrikIndexURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching geofabrik index: %w", err)
 	}
@@ -51,8 +55,9 @@ func FetchGeofabrikIndex() (*geofabrikIndex, error) {
 	return &index, nil
 }
 
-// FindRegion searches the Geofabrik catalogue for a region whose name
-// contains the given search string (case-insensitive). Returns the first match.
+// FindRegion searches the Geofabrik catalogue for a region matching name.
+// Prefers a case-insensitive exact match; falls back to the first
+// case-insensitive substring match. Returns the chosen entry.
 // Bbox fields are left at zero for now; Part 2 will add geometry parsing.
 func FindRegion(name string) (*Region, error) {
 	index, err := FetchGeofabrikIndex()
@@ -61,21 +66,34 @@ func FindRegion(name string) (*Region, error) {
 	}
 
 	lower := strings.ToLower(name)
-	for _, f := range index.Features {
-		if strings.Contains(strings.ToLower(f.Properties.Name), lower) {
-			if f.Properties.URLs.PBF == "" {
-				continue // no PBF available for this entry
-			}
-			return &Region{
-				Name:   f.Properties.Name,
-				Source: "geofabrik",
-				URL:    f.Properties.URLs.PBF,
-				// MinLat/MaxLat/MinLng/MaxLng populated by Part 2
-			}, nil
+	var substringMatch *geofabrikFeature
+	for i := range index.Features {
+		f := &index.Features[i]
+		if f.Properties.URLs.PBF == "" {
+			continue
 		}
+		fname := strings.ToLower(f.Properties.Name)
+		if fname == lower {
+			return regionFromFeature(f), nil
+		}
+		if substringMatch == nil && strings.Contains(fname, lower) {
+			substringMatch = f
+		}
+	}
+	if substringMatch != nil {
+		return regionFromFeature(substringMatch), nil
 	}
 
 	return nil, fmt.Errorf("region not found in Geofabrik catalogue: %q", name)
+}
+
+func regionFromFeature(f *geofabrikFeature) *Region {
+	return &Region{
+		Name:   f.Properties.Name,
+		Source: "geofabrik",
+		URL:    f.Properties.URLs.PBF,
+		// MinLat/MaxLat/MinLng/MaxLng populated by Part 2
+	}
 }
 
 // ListAvailableRegions returns the display names of all Geofabrik regions

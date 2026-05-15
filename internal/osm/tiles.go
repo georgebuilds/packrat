@@ -1,9 +1,11 @@
 package osm
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/png"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,9 +30,29 @@ var tileURLTemplates = map[TileStyle]string{
 	StyleOSM:        "https://tile.openstreetmap.org/%d/%d/%d.png",
 }
 
+// httpClient is the package-wide HTTP client used for OSM/tile/Geofabrik
+// /Nominatim calls. Bounded dial + response-header timeouts keep the UI
+// responsive without aborting long downloads (which use the same transport).
+var httpClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	},
+}
+
 type TileCache struct {
 	baseDir     string
 	userAgent   string
+	styleMu     sync.RWMutex
 	style       TileStyle
 	lastFetch   time.Time
 	rateLimitMu sync.Mutex
@@ -47,50 +69,66 @@ func NewTileCache(baseDir string) *TileCache {
 
 // SetStyle switches the active tile style.
 func (tc *TileCache) SetStyle(style TileStyle) {
+	tc.styleMu.Lock()
 	tc.style = style
+	tc.styleMu.Unlock()
 }
 
 // Style returns the current tile style.
 func (tc *TileCache) Style() TileStyle {
+	tc.styleMu.RLock()
+	defer tc.styleMu.RUnlock()
 	return tc.style
 }
 
 func (tc *TileCache) tileURL(z, x, y int) string {
-	return fmt.Sprintf(tileURLTemplates[tc.style], z, x, y)
+	style := tc.Style()
+	return fmt.Sprintf(tileURLTemplates[style], z, x, y)
 }
 
 func (tc *TileCache) tilePath(z, x, y int) string {
-	return filepath.Join(tc.baseDir, string(tc.style), fmt.Sprintf("%d/%d/%d.png", z, x, y))
+	style := tc.Style()
+	return filepath.Join(tc.baseDir, string(style), fmt.Sprintf("%d/%d/%d.png", z, x, y))
 }
 
 // Get fetches a tile, using on-disk cache when available (no network delay).
 func (tc *TileCache) Get(z, x, y int) (image.Image, error) {
+	return tc.GetCtx(context.Background(), z, x, y)
+}
+
+// GetCtx fetches a tile with cancellation support.
+func (tc *TileCache) GetCtx(ctx context.Context, z, x, y int) (image.Image, error) {
 	cachePath := tc.tilePath(z, x, y)
 	if img, err := tc.loadCached(cachePath); err == nil {
 		return img, nil
 	}
-	return tc.fetchAndCache(z, x, y)
+	return tc.fetchAndCache(ctx, z, x, y)
 }
 
 // fetchAndCache downloads a tile, rate-limiting only actual network requests.
-func (tc *TileCache) fetchAndCache(z, x, y int) (image.Image, error) {
+func (tc *TileCache) fetchAndCache(ctx context.Context, z, x, y int) (image.Image, error) {
 	// Serialize network requests to respect tile server rate limits (~2 req/s).
 	tc.rateLimitMu.Lock()
 	elapsed := time.Since(tc.lastFetch)
 	if elapsed < 500*time.Millisecond {
-		time.Sleep(500*time.Millisecond - elapsed)
+		wait := 500*time.Millisecond - elapsed
+		select {
+		case <-ctx.Done():
+			tc.rateLimitMu.Unlock()
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 	tc.lastFetch = time.Now()
 	tc.rateLimitMu.Unlock()
 
-	req, err := http.NewRequest("GET", tc.tileURL(z, x, y), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", tc.tileURL(z, x, y), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", tc.userAgent)
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -132,53 +170,15 @@ func (tc *TileCache) saveToCache(path string, img image.Image) error {
 
 // GetGrid fetches a gridSize×gridSize grid. Cached tiles load instantly in
 // parallel; uncached tiles are fetched concurrently (rate-limited via mutex).
-func (tc *TileCache) GetGrid(z, centerX, centerY, gridSize int) ([][]image.Image, error) {
-	offset := gridSize / 2
-	grid := make([][]image.Image, gridSize)
-	for i := range grid {
-		grid[i] = make([]image.Image, gridSize)
-	}
-
-	type pos struct{ row, col, tx, ty int }
-	var uncached []pos
-	var mu sync.Mutex
-
-	// First pass: instant cache hits.
-	for dy := -offset; dy <= offset; dy++ {
-		for dx := -offset; dx <= offset; dx++ {
-			r, c := dy+offset, dx+offset
-			cachePath := tc.tilePath(z, centerX+dx, centerY+dy)
-			if img, err := tc.loadCached(cachePath); err == nil {
-				grid[r][c] = img
-			} else {
-				uncached = append(uncached, pos{r, c, centerX + dx, centerY + dy})
-			}
-		}
-	}
-
-	// Second pass: concurrent network fetches (rate-limited via mutex).
-	var wg sync.WaitGroup
-	for _, p := range uncached {
-		wg.Add(1)
-		go func(p pos) {
-			defer wg.Done()
-			img, err := tc.fetchAndCache(z, p.tx, p.ty)
-			if err == nil {
-				mu.Lock()
-				grid[p.row][p.col] = img
-				mu.Unlock()
-			}
-		}(p)
-	}
-	wg.Wait()
-
-	return grid, nil
+func (tc *TileCache) GetGrid(ctx context.Context, z, centerX, centerY, gridSize int) ([][]image.Image, error) {
+	return tc.GetGridWithProgress(ctx, z, centerX, centerY, gridSize, nil)
 }
 
 // GetGridWithProgress fetches a gridSize×gridSize grid and reports per-tile
-// progress to ch. Cached tiles complete instantly; uncached tiles are fetched
-// concurrently subject to the rate-limit mutex.
-func (tc *TileCache) GetGridWithProgress(z, centerX, centerY, gridSize int, progress chan<- [2]int) ([][]image.Image, error) {
+// progress to ch (may be nil). Cached tiles complete instantly; uncached tiles
+// are fetched concurrently subject to the rate-limit mutex. The context cancels
+// in-flight fetches so the UI can drop stale work when the user pans/zooms.
+func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, centerY, gridSize int, progress chan<- [2]int) ([][]image.Image, error) {
 	offset := gridSize / 2
 	grid := make([][]image.Image, gridSize)
 	for i := range grid {
@@ -192,9 +192,13 @@ func (tc *TileCache) GetGridWithProgress(z, centerX, centerY, gridSize int, prog
 	var loaded int64
 
 	sendProgress := func() {
-		if progress != nil {
-			n := atomic.AddInt64(&loaded, 1)
-			progress <- [2]int{int(n), total}
+		if progress == nil {
+			return
+		}
+		n := atomic.AddInt64(&loaded, 1)
+		select {
+		case progress <- [2]int{int(n), total}:
+		case <-ctx.Done():
 		}
 	}
 
@@ -218,7 +222,7 @@ func (tc *TileCache) GetGridWithProgress(z, centerX, centerY, gridSize int, prog
 		wg.Add(1)
 		go func(p pos) {
 			defer wg.Done()
-			img, err := tc.fetchAndCache(z, p.tx, p.ty)
+			img, err := tc.fetchAndCache(ctx, z, p.tx, p.ty)
 			if err == nil {
 				mu.Lock()
 				grid[p.row][p.col] = img
@@ -229,16 +233,19 @@ func (tc *TileCache) GetGridWithProgress(z, centerX, centerY, gridSize int, prog
 	}
 	wg.Wait()
 
+	if err := ctx.Err(); err != nil {
+		return grid, err
+	}
 	return grid, nil
 }
 
 // PreFetch fetches tiles one ring beyond gridSize in background goroutines.
-func (tc *TileCache) PreFetch(z, centerX, centerY, gridSize int) {
+func (tc *TileCache) PreFetch(ctx context.Context, z, centerX, centerY, gridSize int) {
 	outerOffset := gridSize/2 + 1
 	for dy := -outerOffset; dy <= outerOffset; dy++ {
 		for dx := -outerOffset; dx <= outerOffset; dx++ {
 			go func(x, y int) {
-				tc.Get(z, x, y) //nolint:errcheck
+				tc.GetCtx(ctx, z, x, y) //nolint:errcheck
 			}(centerX+dx, centerY+dy)
 		}
 	}

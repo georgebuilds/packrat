@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/georgebuilds/packrat/internal/storage"
 	_ "modernc.org/sqlite"
 )
 
@@ -81,7 +81,11 @@ func Download(region Region, destDir string, db *sql.DB) (*DownloadResult, error
 		}
 	}
 
-	resp, err := http.Get(region.URL)
+	req, err := http.NewRequest("GET", region.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download failed: %w", err)
 	}
@@ -91,7 +95,7 @@ func Download(region Region, destDir string, db *sql.DB) (*DownloadResult, error
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, region.URL)
 	}
 
-	extractFile := fmt.Sprintf("%s.osm.pbf", slugify(region.Name))
+	extractFile := fmt.Sprintf("%s.osm.pbf", storage.Slugify(region.Name))
 	tempPath := filepath.Join(destDir, extractFile+".tmp")
 	finalPath := filepath.Join(destDir, extractFile)
 
@@ -124,6 +128,9 @@ func Download(region Region, destDir string, db *sql.DB) (*DownloadResult, error
 	`, region.Name, region.MinLat, region.MinLng, region.MaxLat, region.MaxLng,
 		region.Source, region.URL, extractFile, time.Now().Unix(), bytesWritten)
 	if err != nil {
+		// Clean up the just-renamed file so we don't leave an orphan
+		// without a matching DB row.
+		os.Remove(finalPath)
 		return nil, err
 	}
 
@@ -138,11 +145,4 @@ func Download(region Region, destDir string, db *sql.DB) (*DownloadResult, error
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-func slugify(s string) string {
-	s = strings.ToLower(s)
-	s = strings.ReplaceAll(s, " ", "-")
-	s = strings.ReplaceAll(s, "_", "-")
-	return s
 }
