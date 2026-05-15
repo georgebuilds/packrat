@@ -104,10 +104,11 @@ func (m wikiListModel) Update(msg tea.Msg) (wikiListModel, tea.Cmd) {
 		m.height = msg.Height
 		vpW := wikiViewportW(msg.Width)
 		m.searchInput.Width = vpW
-		if m.mode == wikiModeArticleView {
-			m.articleViewport.Width = vpW
-			m.articleViewport.Height = wikiViewportH(msg.Height)
-		}
+		// Always resize the viewport, not just when an article is shown —
+		// otherwise resizing while reading later (after navigating away and
+		// back) leaves the viewport at its initial 80×20 dimensions.
+		m.articleViewport.Width = vpW
+		m.articleViewport.Height = wikiViewportH(msg.Height)
 		return m, nil
 
 	case searchResultsMsg:
@@ -378,11 +379,7 @@ func (m wikiListModel) viewSearchResults() string {
 		}
 		lines = append(lines, cursor+titleStyle.Render(r.Title))
 		if r.Snippet != "" {
-			snip := r.Snippet
-			if len(snip) > 80 {
-				snip = snip[:77] + "…"
-			}
-			lines = append(lines, "    "+styleDim.Render(snip))
+			lines = append(lines, "    "+styleDim.Render(truncRunes(r.Snippet, 80)))
 		}
 	}
 

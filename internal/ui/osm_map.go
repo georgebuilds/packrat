@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -62,6 +63,11 @@ type OSMMapModel struct {
 	searching     bool   // geocode in-flight
 	jumpTarget    string // name of location being jumped to, cleared when tiles complete
 
+	// Cancellation for in-flight tile + prefetch goroutines. Holding an arrow
+	// key fires one Update per repeat; without this, every fetch leaks until
+	// it completes, swamping the rate limiter and the network.
+	fetchCancel context.CancelFunc
+
 	// Error state
 	err error
 }
@@ -101,14 +107,29 @@ func (m OSMMapModel) WithDimensions(w, h int) OSMMapModel {
 // ---------------------------------------------------------------------------
 
 func (m OSMMapModel) Init() tea.Cmd {
-	return m.fetchTiles()
+	// Init can't mutate the model in place, so fall through to a fresh ctx.
+	// startFetch is called on every key/resize, so cancellation kicks in as
+	// soon as the user interacts.
+	return m.fetchTiles(context.Background())
 }
 
-// startFetch marks loading state and issues a tile fetch command.
+// startFetch normalises the centre coordinates, cancels any in-flight tile
+// fetch, marks loading state, and issues a fresh fetch command.
+//
+// Cancelling first matters: every pan keystroke calls this; without it,
+// holding an arrow key would spawn dozens of overlapping HTTP requests, each
+// holding the global rate-limit mutex.
 func (m OSMMapModel) startFetch() (OSMMapModel, tea.Cmd) {
+	m.centerLng = osm.NormalizeLng(m.centerLng)
+	m.centerLat = osm.ClampLat(m.centerLat)
+	if m.fetchCancel != nil {
+		m.fetchCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.fetchCancel = cancel
 	m.loading = true
 	m.tilesLoaded = 0
-	return m, m.fetchTiles()
+	return m, m.fetchTiles(ctx)
 }
 
 func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -345,14 +366,11 @@ func (m OSMMapModel) View() string {
 		return m.viewLoading()
 	}
 
-	mapView := m.rendered
-	if m.Selection != nil {
-		center := osm.LatLng{Lat: m.centerLat, Lng: m.centerLng}
-		mapView = osm.RenderWithSelection(m.rendered, m.Selection, center, m.zoom, m.width, m.height)
-	}
-
+	// Selection bounds are conveyed through the status bar (km² + estimated
+	// download size); the underlying map is rendered as-is without an
+	// overlay box so we don't smudge characters at the wrong tile offsets.
 	return strings.Join([]string{
-		mapView,
+		m.rendered,
 		m.renderStatus(),
 		m.renderHints(),
 	}, "\n")
@@ -459,10 +477,7 @@ func (m OSMMapModel) renderSearchPanel() string {
 		}
 
 		maxNameLen := panelWidth - 6
-		name := result.Name
-		if len(name) > maxNameLen {
-			name = name[:maxNameLen-1] + "…"
-		}
+		name := truncRunes(result.Name, maxNameLen)
 
 		rows = append(rows,
 			nameStyle.Render(cursor+name),
@@ -516,10 +531,7 @@ func (m OSMMapModel) renderStatus() string {
 		bar := strings.Repeat("█", filled) + strings.Repeat("░", bw-filled)
 		label := "Loading"
 		if m.jumpTarget != "" {
-			label = "Loading " + m.jumpTarget
-			if len(label) > 30 {
-				label = label[:29] + "…"
-			}
+			label = truncRunes("Loading "+m.jumpTarget, 30)
 		}
 		parts = append(parts, fmt.Sprintf("⟳ %s [%s] %d/%d", label, bar, m.tilesLoaded, total))
 	}
@@ -609,7 +621,7 @@ func pollProgress(ch chan [2]int) tea.Cmd {
 	}
 }
 
-func (m OSMMapModel) fetchTiles() tea.Cmd {
+func (m OSMMapModel) fetchTiles(ctx context.Context) tea.Cmd {
 	if m.width <= 0 || m.height <= 0 {
 		return nil
 	}
@@ -639,16 +651,21 @@ func (m OSMMapModel) fetchTiles() tea.Cmd {
 			}
 			if hasCached {
 				close(progress)
-				go tc.PreFetch(zoom, x, y, mapGridSize)
+				go tc.PreFetch(ctx, zoom, x, y, mapGridSize)
 				return tilesCompleteMsg{content: osm.RenderGrid(cached, w, h, mode)}
 			}
 
-			grid, err := tc.GetGridWithProgress(zoom, x, y, mapGridSize, progress)
+			grid, err := tc.GetGridWithProgress(ctx, zoom, x, y, mapGridSize, progress)
 			close(progress)
 			if err != nil {
+				// Don't surface ctx.Canceled — that's our own cancellation
+				// from a newer fetch superseding this one, not a real error.
+				if ctx.Err() != nil {
+					return nil
+				}
 				return tilesErrorMsg{err}
 			}
-			go tc.PreFetch(zoom, x, y, mapGridSize)
+			go tc.PreFetch(ctx, zoom, x, y, mapGridSize)
 			return tilesCompleteMsg{content: osm.RenderGrid(grid, w, h, mode)}
 		},
 		pollProgress(progress),

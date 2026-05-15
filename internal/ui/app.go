@@ -50,12 +50,11 @@ const (
 // main menu item indexes
 const (
 	menuItemRepos    = 0
-	menuItemIPFS     = 1
-	menuItemWiki     = 2
-	menuItemRSS      = 3
-	menuItemOSM      = 4
-	menuItemSettings = 5
-	menuItemCount    = 6
+	menuItemWiki     = 1
+	menuItemRSS      = 2
+	menuItemOSM      = 3
+	menuItemSettings = 4
+	menuItemCount    = 5
 )
 
 // ---------------------------------------------------------------------------
@@ -129,12 +128,15 @@ type model struct {
 	reloadDest   appState // state to transition to after manifest reload
 
 	// main menu
-	menuIdx int
+	menuIdx     int
+	menuMessage string // transient success message
 
 	// repo list
 	repoListIdx int
 
 	// add-repo form
+	// addInputs[2] (fieldLFS) is unused — the third field is a checkbox.
+	// TODO: shrink the array once a wider refactor moves form layout off of indexed slices.
 	addInputs  [fieldCount]textinput.Model
 	addFocus   int
 	addLFS     bool
@@ -155,7 +157,8 @@ type model struct {
 
 	// settings
 	settings       settingsModel
-	scheduleCursor int // wizard scheduling step cursor
+	scheduleCursor int    // wizard scheduling step cursor
+	scheduleErr    string // surfaces a scheduler.Enable failure on the success screen
 }
 
 func initialModel(runWizard bool) model {
@@ -342,6 +345,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.errMsg = msg.err.Error()
 		}
+		// If the wizard's scheduler.Enable failed, surface it on the destination
+		// screen now (after which we clear the latch so it doesn't keep firing).
+		if m.scheduleErr != "" {
+			m.errMsg = "Could not install cron schedule: " + m.scheduleErr + " (configure manually under Settings)"
+			m.scheduleErr = ""
+		}
 		m.state = m.reloadDest
 		return m, nil
 
@@ -476,11 +485,17 @@ func (m model) updateScheduleSetup(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scheduleCursor++
 		}
 	case "enter", " ":
+		var err error
 		switch m.scheduleCursor {
 		case 1:
-			scheduler.Enable("6h")  //nolint:errcheck
+			err = scheduler.Enable("6h")
 		case 2:
-			scheduler.Enable("daily") //nolint:errcheck
+			err = scheduler.Enable("daily")
+		}
+		if err != nil {
+			// Don't block the wizard — the user can re-enable scheduling
+			// later from Settings. Just surface the failure on the menu.
+			m.scheduleErr = err.Error()
 		}
 		m.reloadDest = stateMenu
 		return m, reloadManifest(m.manifestPath)
@@ -506,11 +521,10 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.menuIdx++
 		}
 	case "enter", " ":
+		m.menuMessage = ""
 		switch m.menuIdx {
 		case menuItemRepos:
 			m.state = stateRepoList
-		case menuItemIPFS:
-			m.state = stateRepoList // Phase 1b: dedicated IPFS list
 		case menuItemWiki:
 			m.wikiList = newWikiListModel(m.manifestPath)
 			m.state = stateWikiList
@@ -531,20 +545,23 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.settings.Init()
 		}
 	case "r", "1":
+		m.menuMessage = ""
 		m.state = stateRepoList
-	case "i", "2":
-		m.state = stateRepoList
-	case "3":
+	case "2":
+		m.menuMessage = ""
 		m.wikiList = newWikiListModel(m.manifestPath)
 		m.state = stateWikiList
-	case "4":
+	case "3":
+		m.menuMessage = ""
 		m.rssList = newRSSListModel(m.manifestPath)
 		m.state = stateRSSList
-	case "5":
+	case "4":
+		m.menuMessage = ""
 		m.osmMap = NewOSMMapModel(36.1540, -95.9928, 12).WithDimensions(m.width, m.height)
 		m.state = stateOSMMap
 		return m, m.osmMap.Init()
-	case "6":
+	case "5":
+		m.menuMessage = ""
 		storageBase := ""
 		if m.manifest != nil {
 			storageBase = m.manifest.Settings.StorageBase
@@ -574,10 +591,62 @@ func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	m.osmMap = newMap
 	if newMap.Done {
+		// If the user confirmed a region, persist it to the manifest before
+		// returning to the menu. Quit signals from the nested model are
+		// discarded; the parent program continues running.
 		m.state = stateMenu
-		return m, nil // discard tea.Quit from nested model
+		if newMap.Selection != nil {
+			region := osmRegionFromSelection(newMap)
+			if err := addOSMRegion(m.manifestPath, region); err != nil {
+				m.errMsg = "Could not save OSM region: " + err.Error()
+				return m, nil
+			}
+			m.menuMessage = fmt.Sprintf("Added OSM region %q", region.Name)
+			m.reloadDest = stateMenu
+			return m, reloadManifest(m.manifestPath)
+		}
+		return m, nil
 	}
 	return m, cmd
+}
+
+// osmRegionFromSelection converts the OSM map's confirmed selection into a
+// config.OSMRegion. The name is the geocoder's last-jumped target if any,
+// otherwise a coordinate-based slug derived from the bbox center.
+func osmRegionFromSelection(m OSMMapModel) config.OSMRegion {
+	bb := *m.Selection
+	name := strings.TrimSpace(m.jumpTarget)
+	if name == "" {
+		c := bb.Center()
+		name = fmt.Sprintf("region_%.3f_%.3f", c.Lat, c.Lng)
+	}
+	return config.OSMRegion{
+		Name:    name,
+		Source:  "custom",
+		MinLat:  bb.MinLat,
+		MinLng:  bb.MinLng,
+		MaxLat:  bb.MaxLat,
+		MaxLng:  bb.MaxLng,
+		Enabled: true,
+	}
+}
+
+// addOSMRegion appends a region to the manifest. Implemented inline because
+// config has no AddOSMRegion helper yet; this is the same load/append/write
+// pattern used by config.AddRepo, minus the cross-process lock (the TUI is
+// single-process).
+func addOSMRegion(manifestPath string, region config.OSMRegion) error {
+	mf, err := config.LoadManifest(manifestPath)
+	if err != nil {
+		return err
+	}
+	for _, r := range mf.OSMRegions {
+		if r.Name == region.Name {
+			return fmt.Errorf("region %q already in manifest", region.Name)
+		}
+	}
+	mf.OSMRegions = append(mf.OSMRegions, region)
+	return config.WriteManifest(manifestPath, mf)
 }
 
 func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -931,7 +1000,7 @@ func (m model) viewScheduleSetup() string {
 // --- Main Menu ---
 
 func (m model) viewMenu() string {
-	totalRepos, syncedRepos, totalSnaps, cachedSnaps := m.menuCounts()
+	totalRepos, syncedRepos := m.menuCounts()
 
 	type menuItem struct {
 		label  string
@@ -939,7 +1008,6 @@ func (m model) viewMenu() string {
 	}
 	items := []menuItem{
 		{"Repositories", fmt.Sprintf("%d repos, %d synced", totalRepos, syncedRepos)},
-		{"IPFS Snapshots", fmt.Sprintf("%d snapshots, %d cached", totalSnaps, cachedSnaps)},
 		{"Wikipedia Pages", m.countWiki()},
 		{"RSS Feeds", m.countRSS()},
 		{"OSM Regions", m.countOSM()},
@@ -954,25 +1022,30 @@ func (m model) viewMenu() string {
 	}
 
 	for i, item := range items {
-		pad := m.contentW() - len(item.label) - len(item.detail) - 5
+		labelStyled := styleSelected.Render(item.label)
+		if i != m.menuIdx {
+			labelStyled = styleNormal.Render(item.label)
+		}
+		detailStyled := styleAccent.Render(item.detail)
+		if i != m.menuIdx {
+			detailStyled = styleDim.Render(item.detail)
+		}
+		pad := m.contentW() - lipgloss.Width(labelStyled) - lipgloss.Width(detailStyled) - 5
 		if pad < 1 {
 			pad = 1
 		}
 		if i == m.menuIdx {
-			line := styleAccent.Render(" ▸ ") +
-				styleSelected.Render(item.label) +
-				strings.Repeat(" ", pad) +
-				styleAccent.Render(item.detail)
+			line := styleAccent.Render(" ▸ ") + labelStyled + strings.Repeat(" ", pad) + detailStyled
 			lines = append(lines, line)
 		} else {
-			line := "   " +
-				styleNormal.Render(item.label) +
-				strings.Repeat(" ", pad) +
-				styleDim.Render(item.detail)
+			line := "   " + labelStyled + strings.Repeat(" ", pad) + detailStyled
 			lines = append(lines, line)
 		}
 	}
 
+	if m.menuMessage != "" {
+		lines = append(lines, "", styleSuccess.Render("  ✓ "+m.menuMessage))
+	}
 	if m.errMsg != "" {
 		lines = append(lines, "", styleError.Render("  ✗ "+m.errMsg))
 	}
@@ -980,8 +1053,8 @@ func (m model) viewMenu() string {
 	return m.layout(strings.Join(lines, "\n"), "enter open", "s sync all", "m map", "↑↓ navigate", "q quit")
 }
 
-// menuCounts checks the filesystem to count synced repos and cached snapshots.
-func (m model) menuCounts() (totalRepos, syncedRepos, totalSnaps, cachedSnaps int) {
+// menuCounts checks the filesystem to count synced repos.
+func (m model) menuCounts() (totalRepos, syncedRepos int) {
 	if m.manifest == nil || m.manifest.Settings.StorageBase == "" {
 		return
 	}
@@ -997,19 +1070,6 @@ func (m model) menuCounts() (totalRepos, syncedRepos, totalSnaps, cachedSnaps in
 		}
 		if _, err := os.Stat(filepath.Join(p, "HEAD")); err == nil {
 			syncedRepos++
-		}
-	}
-	totalSnaps = len(m.manifest.Snapshots)
-	for _, s := range m.manifest.Snapshots {
-		if !s.Enabled {
-			continue
-		}
-		p, err := storage.SnapshotPath(base, s.URL)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(p, "content")); err == nil {
-			cachedSnaps++
 		}
 	}
 	return
@@ -1091,12 +1151,14 @@ func (m model) viewRepoList() string {
 				cursor = styleAccent.Render("▸ ")
 				nameStyle = styleSelected
 			}
-			padding := m.contentW() - len(name) - len(status) - 6
+			renderedName := nameStyle.Render(name)
+			renderedStatus := statusStyle.Render(status)
+			padding := m.contentW() - lipgloss.Width(cursor) - lipgloss.Width(renderedName) - lipgloss.Width(renderedStatus) - 2
 			if padding < 1 {
 				padding = 1
 			}
 			lines = append(lines,
-				cursor+nameStyle.Render(name)+strings.Repeat(" ", padding)+statusStyle.Render(status),
+				cursor+renderedName+strings.Repeat(" ", padding)+renderedStatus,
 			)
 		}
 		lines = append(lines, "")
@@ -1182,11 +1244,9 @@ func (m model) viewSync() string {
 			nameW = 15
 		}
 		for _, r := range m.syncResult.gitSummary.Results {
-			name := repoDisplayName(r.RepoURL)
-			if len(name) > nameW {
-				name = name[:nameW-1] + "…"
-			}
-			pad := nameW - len(name) + 2
+			name := truncRunes(repoDisplayName(r.RepoURL), nameW)
+			renderedName := styleNormal.Render(name)
+			pad := nameW - lipgloss.Width(renderedName) + 2
 			if pad < 1 {
 				pad = 1
 			}
@@ -1205,7 +1265,12 @@ func (m model) viewSync() string {
 				icon = styleDim.Render("  - ")
 				detail = styleDim.Render("skipped")
 			}
-			lines = append(lines, icon+styleNormal.Render(name)+strings.Repeat(" ", pad)+detail)
+			lines = append(lines, icon+renderedName+strings.Repeat(" ", pad)+detail)
+			if tail := tailLines(r.Output, maxOutputLines); tail != "" {
+				for _, ln := range strings.Split(tail, "\n") {
+					lines = append(lines, styleDim.Render("      "+ln))
+				}
+			}
 		}
 		s := m.syncResult.gitSummary
 		lines = append(lines,
@@ -1237,16 +1302,12 @@ func (m model) viewSync() string {
 		for _, r := range m.syncResult.ipfsResults {
 			label := r.Name
 			if label == "" {
-				label = r.SnapshotURL
-				if len(label) > nameW {
-					h := nameW / 2
-					label = label[:h] + "…" + label[len(label)-h+1:]
-				}
+				label = truncRunesMid(r.SnapshotURL, nameW)
+			} else {
+				label = truncRunes(label, nameW)
 			}
-			if len(label) > nameW {
-				label = label[:nameW-1] + "…"
-			}
-			pad := nameW - len(label) + 2
+			renderedLabel := styleNormal.Render(label)
+			pad := nameW - lipgloss.Width(renderedLabel) + 2
 			if pad < 1 {
 				pad = 1
 			}
@@ -1265,7 +1326,7 @@ func (m model) viewSync() string {
 				detail = styleDim.Render("cached")
 				skipCount++
 			}
-			lines = append(lines, icon+styleNormal.Render(label)+strings.Repeat(" ", pad)+detail)
+			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
 		}
 		lines = append(lines,
 			"",
@@ -1297,10 +1358,9 @@ func (m model) viewSync() string {
 			if label == "" {
 				label = r.PageURL
 			}
-			if len(label) > nameW {
-				label = label[:nameW-1] + "…"
-			}
-			pad := nameW - len(label) + 2
+			label = truncRunes(label, nameW)
+			renderedLabel := styleNormal.Render(label)
+			pad := nameW - lipgloss.Width(renderedLabel) + 2
 			if pad < 1 {
 				pad = 1
 			}
@@ -1323,7 +1383,7 @@ func (m model) viewSync() string {
 				detail = styleDim.Render("skipped")
 				skipCount++
 			}
-			lines = append(lines, icon+styleNormal.Render(label)+strings.Repeat(" ", pad)+detail)
+			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
 		}
 		lines = append(lines,
 			"",
@@ -1356,10 +1416,9 @@ func (m model) viewSync() string {
 			if label == "" {
 				label = r.FeedURL
 			}
-			if len(label) > nameW {
-				label = label[:nameW-1] + "…"
-			}
-			pad := nameW - len(label) + 2
+			label = truncRunes(label, nameW)
+			renderedLabel := styleNormal.Render(label)
+			pad := nameW - lipgloss.Width(renderedLabel) + 2
 			if pad < 1 {
 				pad = 1
 			}
@@ -1382,7 +1441,7 @@ func (m model) viewSync() string {
 				detail = styleDim.Render("skipped")
 				skipCount++
 			}
-			lines = append(lines, icon+styleNormal.Render(label)+strings.Repeat(" ", pad)+detail)
+			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
 		}
 		lines = append(lines,
 			"",
@@ -1456,11 +1515,16 @@ func reloadManifest(manifestPath string) tea.Cmd {
 }
 
 func openEditor(manifestPath string) tea.Cmd {
-	editor := os.Getenv("EDITOR")
+	editor := strings.TrimSpace(os.Getenv("EDITOR"))
 	if editor == "" {
 		editor = "vi"
 	}
-	c := exec.Command(editor, manifestPath)
+	// Honour the standard EDITOR convention which permits arguments
+	// (e.g. "vim -u NONE", "code -w"). strings.Fields is the conventional
+	// split — quoted arguments are not handled, but neither does git or vipe.
+	parts := strings.Fields(editor)
+	args := append(parts[1:], manifestPath)
+	c := exec.Command(parts[0], args...)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		return editorFinishedMsg{err: err}
 	})
@@ -1519,6 +1583,40 @@ func repoDisplayName(url string) string {
 	url = strings.TrimPrefix(url, "git@")
 	url = strings.ReplaceAll(url, ":", "/")
 	return url
+}
+
+// truncRunes returns s truncated to at most n runes, with "…" appended if
+// truncation occurred. Operates on runes, not bytes — safe for multi-byte
+// UTF-8 input (so "café" never gets cut mid-rune into invalid bytes).
+func truncRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n == 1 {
+		return "…"
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// truncRunesMid abbreviates s to ~n runes by collapsing the middle.
+// Useful for long URLs where head and tail carry meaning (host + path tail).
+func truncRunesMid(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n < 4 {
+		return truncRunes(s, n)
+	}
+	half := (n - 1) / 2
+	return string(r[:half]) + "…" + string(r[len(r)-(n-1-half):])
 }
 
 // ---------------------------------------------------------------------------
