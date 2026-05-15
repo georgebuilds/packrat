@@ -10,6 +10,7 @@ import (
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/git"
 	"github.com/georgebuilds/packrat/internal/ipfs"
+	"github.com/georgebuilds/packrat/internal/osm"
 	"github.com/georgebuilds/packrat/internal/rss"
 	"github.com/georgebuilds/packrat/internal/ui"
 	"github.com/georgebuilds/packrat/internal/wiki"
@@ -145,9 +146,47 @@ func runSync(args []string) {
 		exitCode = 1
 	}
 
+	osmResults, err := osm.Sync(manifestPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "osm sync error: %v\n", err)
+		exitCode = 1
+	}
+	if !*quiet && len(osmResults) > 0 {
+		printOSMResults(osmResults)
+	}
+
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}
+}
+
+// printOSMResults surfaces a per-region summary using the same cli.Counter
+// + cli.PrintHeader pattern the per-source CLIs use. Quiet mode skips this
+// path entirely (the caller checks --quiet before invoking).
+func printOSMResults(rs []osm.DownloadResult) {
+	cli.PrintHeader(os.Stdout, "Maps")
+	var counter cli.Counter
+	var totalBytes int64
+	for _, r := range rs {
+		switch {
+		case r.Error != nil:
+			counter.Inc("failed")
+			fmt.Fprintf(os.Stdout, "  ✗ %s: %v\n", r.Region.Name, r.Error)
+		case r.Action == "downloaded":
+			counter.Inc("downloaded")
+			totalBytes += r.BytesWritten
+			fmt.Fprintf(os.Stdout, "  ✓ %s: %s\n", r.Region.Name, cli.FormatBytes(r.BytesWritten))
+		case r.Action == "up-to-date":
+			counter.Inc("up-to-date")
+			fmt.Fprintf(os.Stdout, "  - %s: up-to-date\n", r.Region.Name)
+		default:
+			counter.Inc("skipped")
+			fmt.Fprintf(os.Stdout, "  - %s: skipped\n", r.Region.Name)
+		}
+	}
+	fmt.Fprintf(os.Stdout, "%d downloaded (%s), %d up-to-date, %d skipped, %d failed\n",
+		counter.Get("downloaded"), cli.FormatBytes(totalBytes),
+		counter.Get("up-to-date"), counter.Get("skipped"), counter.Get("failed"))
 }
 
 func printUsage() {

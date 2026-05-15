@@ -37,6 +37,7 @@ const (
 	stateSync                   // sync in-progress / results
 	stateOSMMap                 // interactive OSM region selector
 	stateSettings               // settings screen
+	stateSearch                 // global search overlay
 )
 
 // add-repo form field indexes
@@ -47,7 +48,8 @@ const (
 	fieldCount    = 3
 )
 
-// main menu item indexes
+// main menu item indexes. Settings is separated from the source-type items by
+// a horizontal rule (rendered in viewMenu, not represented in this enum).
 const (
 	menuItemRepos    = 0
 	menuItemWiki     = 1
@@ -55,6 +57,18 @@ const (
 	menuItemOSM      = 3
 	menuItemSettings = 4
 	menuItemCount    = 5
+)
+
+// Source-type emojis. Centralised so the menu, sync screen, and global
+// search agree on which icon goes with which source type.
+const (
+	emojiRepos    = "📦"
+	emojiMaps     = "🗺"
+	emojiWiki     = "📖"
+	emojiRSS      = "📡"
+	emojiSettings = "⚙️"
+	emojiIPFS     = "🌐"
+	emojiPackrat  = "🐀"
 )
 
 // ---------------------------------------------------------------------------
@@ -159,6 +173,10 @@ type model struct {
 	settings       settingsModel
 	scheduleCursor int    // wizard scheduling step cursor
 	scheduleErr    string // surfaces a scheduler.Enable failure on the success screen
+
+	// global search
+	search       SearchModel
+	searchReturn appState // state to restore on esc
 }
 
 func initialModel(runWizard bool) model {
@@ -402,6 +420,59 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.settings, cmd = m.settings.Update(msg)
 		return m, cmd
+	case stateSearch:
+		return m.updateSearch(msg)
+	}
+	return m, nil
+}
+
+func (m model) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok {
+		switch key.String() {
+		case "esc":
+			m.state = m.searchReturn
+			return m, nil
+		case "enter":
+			r, ok := m.search.Selected()
+			if !ok {
+				return m, nil
+			}
+			return m.routeSearchResult(r)
+		}
+	}
+	var cmd tea.Cmd
+	m.search, cmd = m.search.Update(msg)
+	return m, cmd
+}
+
+// routeSearchResult navigates to the source-list state corresponding to the
+// search hit. Per-item highlight isn't wired through; we route to the list and
+// position the cursor on the matching index where it's straightforward.
+func (m model) routeSearchResult(r SearchResult) (tea.Model, tea.Cmd) {
+	switch r.Kind {
+	case searchKindRepo:
+		m.state = stateRepoList
+		m.repoListIdx = r.Index
+	case searchKindIPFS:
+		// IPFS snapshots don't have a dedicated list screen; fall through to
+		// the repo list (where they're configured alongside).
+		m.state = stateRepoList
+	case searchKindWiki:
+		m.wikiList = newWikiListModel(m.manifestPath)
+		m.wikiList.cursor = r.Index
+		m.state = stateWikiList
+	case searchKindRSS:
+		m.rssList = newRSSListModel(m.manifestPath)
+		m.rssList.cursor = r.Index
+		m.state = stateRSSList
+	case searchKindOSM:
+		// OSM regions live in the manifest but the OSM map screen is for
+		// adding new regions — route to the menu and surface a hint via the
+		// transient menu message.
+		m.state = stateMenu
+		m.menuMessage = "OSM region: " + r.Name
+	default:
+		m.state = m.searchReturn
 	}
 	return m, nil
 }
@@ -512,6 +583,8 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "q":
 		return m, tea.Quit
+	case "/":
+		return m.openSearch(stateMenu)
 	case "up", "k":
 		if m.menuIdx > 0 {
 			m.menuIdx--
@@ -521,55 +594,22 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.menuIdx++
 		}
 	case "enter", " ":
-		m.menuMessage = ""
-		switch m.menuIdx {
-		case menuItemRepos:
-			m.state = stateRepoList
-		case menuItemWiki:
-			m.wikiList = newWikiListModel(m.manifestPath)
-			m.state = stateWikiList
-		case menuItemRSS:
-			m.rssList = newRSSListModel(m.manifestPath)
-			m.state = stateRSSList
-		case menuItemOSM:
-			m.osmMap = NewOSMMapModel(36.1540, -95.9928, 12).WithDimensions(m.width, m.height)
-			m.state = stateOSMMap
-			return m, m.osmMap.Init()
-		case menuItemSettings:
-			storageBase := ""
-			if m.manifest != nil {
-				storageBase = m.manifest.Settings.StorageBase
-			}
-			m.settings = newSettingsModel(storageBase)
-			m.state = stateSettings
-			return m, m.settings.Init()
-		}
+		return m.activateMenu(m.menuIdx)
 	case "r", "1":
-		m.menuMessage = ""
-		m.state = stateRepoList
+		return m.activateMenu(menuItemRepos)
 	case "2":
-		m.menuMessage = ""
-		m.wikiList = newWikiListModel(m.manifestPath)
-		m.state = stateWikiList
+		return m.activateMenu(menuItemWiki)
 	case "3":
-		m.menuMessage = ""
-		m.rssList = newRSSListModel(m.manifestPath)
-		m.state = stateRSSList
+		return m.activateMenu(menuItemRSS)
 	case "4":
-		m.menuMessage = ""
-		m.osmMap = NewOSMMapModel(36.1540, -95.9928, 12).WithDimensions(m.width, m.height)
-		m.state = stateOSMMap
-		return m, m.osmMap.Init()
-	case "5":
-		m.menuMessage = ""
-		storageBase := ""
-		if m.manifest != nil {
-			storageBase = m.manifest.Settings.StorageBase
-		}
-		m.settings = newSettingsModel(storageBase)
-		m.state = stateSettings
-		return m, m.settings.Init()
-	case "s":
+		return m.activateMenu(menuItemOSM)
+	case "s", "5":
+		// 's' opens Settings as a hotkey alias; the sync hotkey ('s' on
+		// other screens) lives outside the main menu — pressing 's' here
+		// routes to Settings to keep menu hotkeys consistent with the
+		// numeric ordering. Sync is reachable via 'S' below.
+		return m.activateMenu(menuItemSettings)
+	case "S":
 		if m.manifestPath != "" {
 			m.syncDone = false
 			m.state = stateSync
@@ -581,6 +621,45 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.osmMap.Init()
 	}
 	return m, nil
+}
+
+// activateMenu performs the navigation associated with a menu index.
+// Centralised so 'enter', numeric, and letter hotkeys all dispatch through
+// the same code path.
+func (m model) activateMenu(idx int) (tea.Model, tea.Cmd) {
+	m.menuMessage = ""
+	switch idx {
+	case menuItemRepos:
+		m.state = stateRepoList
+	case menuItemWiki:
+		m.wikiList = newWikiListModel(m.manifestPath)
+		m.state = stateWikiList
+	case menuItemRSS:
+		m.rssList = newRSSListModel(m.manifestPath)
+		m.state = stateRSSList
+	case menuItemOSM:
+		m.osmMap = NewOSMMapModel(36.1540, -95.9928, 12).WithDimensions(m.width, m.height)
+		m.state = stateOSMMap
+		return m, m.osmMap.Init()
+	case menuItemSettings:
+		storageBase := ""
+		if m.manifest != nil {
+			storageBase = m.manifest.Settings.StorageBase
+		}
+		m.settings = newSettingsModel(storageBase)
+		m.state = stateSettings
+		return m, m.settings.Init()
+	}
+	return m, nil
+}
+
+// openSearch enters the global search overlay. returnTo is the state to
+// restore when the user presses esc without selecting anything.
+func (m model) openSearch(returnTo appState) (tea.Model, tea.Cmd) {
+	m.searchReturn = returnTo
+	m.search = NewSearchModel(m.manifest)
+	m.state = stateSearch
+	return m, m.search.Init()
 }
 
 func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -661,6 +740,8 @@ func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "q":
 		return m, tea.Quit
+	case "/":
+		return m.openSearch(stateRepoList)
 	case "esc":
 		m.state = stateMenu
 	case "a":
@@ -696,10 +777,13 @@ func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateWikiList(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// 'q' quits the app from the top-level list; let the wiki model handle
-	// it in sub-modes (search, results, article).
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "q" && m.wikiList.mode == wikiModeList {
-		return m, tea.Quit
+	if key, ok := msg.(tea.KeyMsg); ok && m.wikiList.mode == wikiModeList {
+		switch key.String() {
+		case "q":
+			return m, tea.Quit
+		case "/":
+			return m.openSearch(stateWikiList)
+		}
 	}
 
 	var cmd tea.Cmd
@@ -724,6 +808,8 @@ func (m model) updateRSSList(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateMenu
 	case "q":
 		return m, tea.Quit
+	case "/":
+		return m.openSearch(stateRSSList)
 	case "s":
 		if m.manifestPath != "" {
 			m.syncDone = false
@@ -846,8 +932,20 @@ func (m model) View() string {
 		return m.viewScheduleSetup()
 	case stateSettings:
 		return m.layout(m.settings.View(), "enter apply", "esc back", "q quit")
+	case stateSearch:
+		return m.viewSearch()
 	}
 	return ""
+}
+
+// viewSearch renders the global search overlay centred over the current frame.
+func (m model) viewSearch() string {
+	body := m.search.View(m.contentW())
+	frame := m.frame(body)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		frame,
+		hintBar("↑↓ navigate", "enter open", "esc cancel"),
+	)
 }
 
 // layout composes a full-screen frame with a hint bar below it.
@@ -1003,25 +1101,32 @@ func (m model) viewMenu() string {
 	totalRepos, syncedRepos := m.menuCounts()
 
 	type menuItem struct {
+		emoji  string
 		label  string
 		detail string
 	}
 	items := []menuItem{
-		{"Repositories", fmt.Sprintf("%d repos, %d synced", totalRepos, syncedRepos)},
-		{"Wikipedia Pages", m.countWiki()},
-		{"RSS Feeds", m.countRSS()},
-		{"OSM Regions", m.countOSM()},
-		{"Settings", ""},
+		{emojiRepos, "Repositories", fmt.Sprintf("%d repos, %d synced", totalRepos, syncedRepos)},
+		{emojiWiki, "Wiki Pages", m.countWiki()},
+		{emojiRSS, "RSS Feeds", m.countRSS()},
+		{emojiMaps, "Maps", m.countOSM()},
+		{emojiSettings, "Settings", ""},
 	}
 
 	lines := []string{
-		styleTitle.Render("✦ PACKRAT"),
+		styleTitle.Render("✦ " + emojiPackrat + " PACKRAT"),
 		"",
 		divider(m.contentW()),
 		"",
 	}
 
 	for i, item := range items {
+		// Render the visual separator above Settings (the last item).
+		// Purely decorative: not selectable, not indexed.
+		if i == menuItemSettings {
+			lines = append(lines, "   "+styleDim.Render(strings.Repeat("─", m.contentW()-3)))
+		}
+
 		labelStyled := styleSelected.Render(item.label)
 		if i != m.menuIdx {
 			labelStyled = styleNormal.Render(item.label)
@@ -1030,15 +1135,18 @@ func (m model) viewMenu() string {
 		if i != m.menuIdx {
 			detailStyled = styleDim.Render(item.detail)
 		}
-		pad := m.contentW() - lipgloss.Width(labelStyled) - lipgloss.Width(detailStyled) - 5
+
+		// emoji + space prefix; lipgloss.Width handles the wide-char math
+		left := item.emoji + " " + labelStyled
+		pad := m.contentW() - lipgloss.Width(left) - lipgloss.Width(detailStyled) - 5
 		if pad < 1 {
 			pad = 1
 		}
 		if i == m.menuIdx {
-			line := styleAccent.Render(" ▸ ") + labelStyled + strings.Repeat(" ", pad) + detailStyled
+			line := styleAccent.Render(" ▸ ") + left + strings.Repeat(" ", pad) + detailStyled
 			lines = append(lines, line)
 		} else {
-			line := "   " + labelStyled + strings.Repeat(" ", pad) + detailStyled
+			line := "   " + left + strings.Repeat(" ", pad) + detailStyled
 			lines = append(lines, line)
 		}
 	}
@@ -1050,7 +1158,7 @@ func (m model) viewMenu() string {
 		lines = append(lines, "", styleError.Render("  ✗ "+m.errMsg))
 	}
 
-	return m.layout(strings.Join(lines, "\n"), "enter open", "s sync all", "m map", "↑↓ navigate", "q quit")
+	return m.layout(strings.Join(lines, "\n"), "enter open", "/ search", "S sync all", "m map", "↑↓ navigate", "q quit")
 }
 
 // menuCounts checks the filesystem to count synced repos.
@@ -1223,239 +1331,41 @@ func (m model) viewSync() string {
 		return m.frame(body)
 	}
 
+	cw := m.contentW()
 	lines := []string{
 		styleTitle.Render("✦ Sync Results"),
 		"",
-		divider(m.contentW()),
+		divider(cw),
 		"",
 	}
 
-	// Git section
-	if m.syncResult.gitErr != nil {
-		lines = append(lines,
-			styleFieldLabel.Render("  Git Repositories"),
-			styleError.Render("  ✗ "+m.syncResult.gitErr.Error()),
-			"",
-		)
-	} else if m.syncResult.gitSummary != nil && m.syncResult.gitSummary.TotalProcessed() > 0 {
-		lines = append(lines, styleFieldLabel.Render("  Git Repositories"))
-		nameW := m.contentW()/2 - 4
-		if nameW < 15 {
-			nameW = 15
-		}
-		for _, r := range m.syncResult.gitSummary.Results {
-			name := truncRunes(repoDisplayName(r.RepoURL), nameW)
-			renderedName := styleNormal.Render(name)
-			pad := nameW - lipgloss.Width(renderedName) + 2
-			if pad < 1 {
-				pad = 1
-			}
-			var icon, detail string
-			switch {
-			case r.Error != nil:
-				icon = styleError.Render("  ✗ ")
-				detail = styleError.Render(r.Error.Error())
-			case r.Action == "cloned":
-				icon = styleSuccess.Render("  ✓ ")
-				detail = styleDim.Render(fmt.Sprintf("cloned   %v", r.Duration.Round(1e6)))
-			case r.Action == "fetched":
-				icon = styleSuccess.Render("  ✓ ")
-				detail = styleDim.Render(fmt.Sprintf("fetched  %v", r.Duration.Round(1e6)))
-			default:
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("skipped")
-			}
-			lines = append(lines, icon+renderedName+strings.Repeat(" ", pad)+detail)
-			if tail := tailLines(r.Output, maxOutputLines); tail != "" {
-				for _, ln := range strings.Split(tail, "\n") {
-					lines = append(lines, styleDim.Render("      "+ln))
-				}
-			}
-		}
-		s := m.syncResult.gitSummary
-		lines = append(lines,
-			"",
-			styleDim.Render(fmt.Sprintf("  %d cloned, %d fetched, %d skipped, %d errors",
-				len(s.Cloned()), len(s.Fetched()), len(s.Skipped()), len(s.Failed()))),
-		)
-	} else if m.syncResult.gitSummary != nil {
-		lines = append(lines,
-			styleFieldLabel.Render("  Git Repositories"),
-			styleDim.Render("  No repos in manifest."),
-		)
-	}
-
-	// IPFS section
+	// Each source projects its results into []syncRow, then defers to the
+	// generic renderSyncSection — replacing 4 copy-pasted ~50-line blocks.
+	lines = append(lines, renderSyncSection("Repositories", emojiRepos,
+		gitRows(m.syncResult.gitSummary), m.syncResult.gitErr, cw,
+		"No repos in manifest.", gitFooter(m.syncResult.gitSummary))...)
 	lines = append(lines, "")
-	if m.syncResult.ipfsErr != nil {
-		lines = append(lines,
-			styleFieldLabel.Render("  IPFS Snapshots"),
-			styleError.Render("  ✗ "+m.syncResult.ipfsErr.Error()),
-		)
-	} else if len(m.syncResult.ipfsResults) > 0 {
-		lines = append(lines, styleFieldLabel.Render("  IPFS Snapshots"))
-		nameW := m.contentW()/2 - 4
-		if nameW < 15 {
-			nameW = 15
-		}
-		var dlCount, skipCount, errCount int
-		for _, r := range m.syncResult.ipfsResults {
-			label := r.Name
-			if label == "" {
-				label = truncRunesMid(r.SnapshotURL, nameW)
-			} else {
-				label = truncRunes(label, nameW)
-			}
-			renderedLabel := styleNormal.Render(label)
-			pad := nameW - lipgloss.Width(renderedLabel) + 2
-			if pad < 1 {
-				pad = 1
-			}
-			var icon, detail string
-			switch {
-			case r.Error != nil:
-				icon = styleError.Render("  ✗ ")
-				detail = styleError.Render(r.Error.Error())
-				errCount++
-			case r.Action == "downloaded":
-				icon = styleSuccess.Render("  ✓ ")
-				detail = styleDim.Render(fmt.Sprintf("%s  %v", formatBytes(r.Size), r.Duration.Round(1e6)))
-				dlCount++
-			default:
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("cached")
-				skipCount++
-			}
-			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
-		}
-		lines = append(lines,
-			"",
-			styleDim.Render(fmt.Sprintf("  %d downloaded, %d cached, %d errors", dlCount, skipCount, errCount)),
-		)
-	} else {
-		lines = append(lines,
-			styleFieldLabel.Render("  IPFS Snapshots"),
-			styleDim.Render("  No snapshots in manifest."),
-		)
-	}
 
-	// Wikipedia section
+	lines = append(lines, renderSyncSection("IPFS Snapshots", emojiIPFS,
+		ipfsRows(m.syncResult.ipfsResults), m.syncResult.ipfsErr, cw,
+		"No snapshots in manifest.", ipfsFooter(m.syncResult.ipfsResults))...)
 	lines = append(lines, "")
-	if m.syncResult.wikiErr != nil {
-		lines = append(lines,
-			styleFieldLabel.Render("  Wikipedia Pages"),
-			styleError.Render("  ✗ "+m.syncResult.wikiErr.Error()),
-		)
-	} else if len(m.syncResult.wikiResults) > 0 {
-		lines = append(lines, styleFieldLabel.Render("  Wikipedia Pages"))
-		nameW := m.contentW()/2 - 4
-		if nameW < 15 {
-			nameW = 15
-		}
-		var archivedCount, unchangedCount, skipCount, errCount int
-		for _, r := range m.syncResult.wikiResults {
-			label := r.Name
-			if label == "" {
-				label = r.PageURL
-			}
-			label = truncRunes(label, nameW)
-			renderedLabel := styleNormal.Render(label)
-			pad := nameW - lipgloss.Width(renderedLabel) + 2
-			if pad < 1 {
-				pad = 1
-			}
-			var icon, detail string
-			switch {
-			case r.Error != nil:
-				icon = styleError.Render("  ✗ ")
-				detail = styleError.Render(r.Error.Error())
-				errCount++
-			case r.Action == "archived":
-				icon = styleSuccess.Render("  ✓ ")
-				detail = styleDim.Render(fmt.Sprintf("%s  %v", formatBytes(r.Size), r.Duration.Round(1e6)))
-				archivedCount++
-			case r.Action == "unchanged":
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("unchanged")
-				unchangedCount++
-			default:
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("skipped")
-				skipCount++
-			}
-			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
-		}
-		lines = append(lines,
-			"",
-			styleDim.Render(fmt.Sprintf("  %d archived, %d unchanged, %d skipped, %d errors",
-				archivedCount, unchangedCount, skipCount, errCount)),
-		)
-	} else {
-		lines = append(lines,
-			styleFieldLabel.Render("  Wikipedia Pages"),
-			styleDim.Render("  No pages in manifest."),
-		)
-	}
 
-	// RSS section
+	lines = append(lines, renderSyncSection("Wiki Pages", emojiWiki,
+		wikiRows(m.syncResult.wikiResults), m.syncResult.wikiErr, cw,
+		"No pages in manifest.", wikiFooter(m.syncResult.wikiResults))...)
 	lines = append(lines, "")
-	if m.syncResult.rssErr != nil {
-		lines = append(lines,
-			styleFieldLabel.Render("  RSS Feeds"),
-			styleError.Render("  ✗ "+m.syncResult.rssErr.Error()),
-		)
-	} else if len(m.syncResult.rssResults) > 0 {
-		lines = append(lines, styleFieldLabel.Render("  RSS Feeds"))
-		nameW := m.contentW()/2 - 4
-		if nameW < 15 {
-			nameW = 15
-		}
-		var syncedCount, unchangedCount, skipCount, errCount int
-		for _, r := range m.syncResult.rssResults {
-			label := r.Name
-			if label == "" {
-				label = r.FeedURL
-			}
-			label = truncRunes(label, nameW)
-			renderedLabel := styleNormal.Render(label)
-			pad := nameW - lipgloss.Width(renderedLabel) + 2
-			if pad < 1 {
-				pad = 1
-			}
-			var icon, detail string
-			switch {
-			case r.Error != nil:
-				icon = styleError.Render("  ✗ ")
-				detail = styleError.Render(r.Error.Error())
-				errCount++
-			case r.Action == "synced":
-				icon = styleSuccess.Render("  ✓ ")
-				detail = styleDim.Render(fmt.Sprintf("+%d items  %v", r.NewItems, r.Duration.Round(1e6)))
-				syncedCount++
-			case r.Action == "unchanged":
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("unchanged")
-				unchangedCount++
-			default:
-				icon = styleDim.Render("  - ")
-				detail = styleDim.Render("skipped")
-				skipCount++
-			}
-			lines = append(lines, icon+renderedLabel+strings.Repeat(" ", pad)+detail)
-		}
-		lines = append(lines,
-			"",
-			styleDim.Render(fmt.Sprintf("  %d synced, %d unchanged, %d skipped, %d errors",
-				syncedCount, unchangedCount, skipCount, errCount)),
-		)
-	} else {
-		lines = append(lines,
-			styleFieldLabel.Render("  RSS Feeds"),
-			styleDim.Render("  No feeds in manifest."),
-		)
-	}
 
+	lines = append(lines, renderSyncSection("RSS Feeds", emojiRSS,
+		rssRows(m.syncResult.rssResults), m.syncResult.rssErr, cw,
+		"No feeds in manifest.", rssFooter(m.syncResult.rssResults))...)
 	lines = append(lines, "")
+
+	lines = append(lines, renderSyncSection("Maps", emojiMaps,
+		osmRows(m.syncResult.osmResults), m.syncResult.osmErr, cw,
+		"No maps configured.", osmFooter(m.syncResult.osmResults))...)
+	lines = append(lines, "")
+
 	return m.layout(strings.Join(lines, "\n"), "enter/esc back", "q quit")
 }
 
