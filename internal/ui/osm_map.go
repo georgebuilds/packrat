@@ -59,6 +59,8 @@ type OSMMapModel struct {
 	searchInput   textinput.Model
 	searchResults []osm.GeoResult
 	searchCursor  int
+	searching     bool   // geocode in-flight
+	jumpTarget    string // name of location being jumped to, cleared when tiles complete
 
 	// Error state
 	err error
@@ -102,12 +104,19 @@ func (m OSMMapModel) Init() tea.Cmd {
 	return m.fetchTiles()
 }
 
+// startFetch marks loading state and issues a tile fetch command.
+func (m OSMMapModel) startFetch() (OSMMapModel, tea.Cmd) {
+	m.loading = true
+	m.tilesLoaded = 0
+	return m, m.fetchTiles()
+}
+
 func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height - 10
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case tea.KeyMsg:
 		switch m.mode {
@@ -122,10 +131,12 @@ func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tilesCompleteMsg:
 		m.rendered = msg.content
 		m.loading = false
+		m.jumpTarget = ""
 		m.tilesLoaded = m.tilesTotal
 		return m, nil
 
 	case tileProgressMsg:
+		m.loading = true
 		m.tilesLoaded = msg.loaded
 		m.tilesTotal = msg.total
 		return m, pollProgress(msg.ch)
@@ -133,9 +144,11 @@ func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tilesErrorMsg:
 		m.err = msg.err
 		m.loading = false
+		m.jumpTarget = ""
 		return m, nil
 
 	case geocodeResultsMsg:
+		m.searching = false
 		if msg.err != nil {
 			m.err = msg.err
 			m.mode = modePan
@@ -172,7 +185,7 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.centerLat += m.panStep()
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case "down", "j":
 		if m.mode == modeDraw {
@@ -180,7 +193,7 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.centerLat -= m.panStep()
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case "left", "h":
 		if m.mode == modeDraw {
@@ -188,7 +201,7 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.centerLng -= m.panStep()
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case "right", "l":
 		if m.mode == modeDraw {
@@ -196,26 +209,36 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.centerLng += m.panStep()
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case "+", "=":
 		if m.zoom < 18 {
 			m.zoom++
 		}
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case "-", "_":
 		if m.zoom > 1 {
 			m.zoom--
 		}
-		return m, m.fetchTiles()
+		return m.startFetch()
 
 	case " ":
 		if m.mode == modePan {
 			m.mode = modeDraw
 			m.dragStart = &osm.LatLng{Lat: m.centerLat, Lng: m.centerLng}
+			delta := 0.05
+			m.Selection = &osm.BoundingBox{
+				MinLat: m.centerLat - delta,
+				MinLng: m.centerLng - delta,
+				MaxLat: m.centerLat + delta,
+				MaxLng: m.centerLng + delta,
+			}
+			m.estimatedSize = osm.EstimateSize(*m.Selection)
 		} else {
 			m.mode = modePan
+			m.Selection = nil
+			m.dragStart = nil
 		}
 		return m, nil
 
@@ -233,13 +256,13 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "1":
 		m.colorMode = osm.ColorOriginal
-		return m, m.fetchTiles()
+		return m.startFetch()
 	case "2":
 		m.colorMode = osm.ColorDark
-		return m, m.fetchTiles()
+		return m.startFetch()
 	case "3":
 		m.colorMode = osm.ColorHighContrast
-		return m, m.fetchTiles()
+		return m.startFetch()
 	}
 
 	return m, nil
@@ -250,6 +273,7 @@ func (m OSMMapModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		query := m.searchInput.Value()
 		m.searchInput.Reset()
+		m.searching = true
 		return m, m.performGeocode(query)
 	case "esc":
 		m.mode = modePan
@@ -276,9 +300,10 @@ func (m OSMMapModel) updateSearchResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		result := m.searchResults[m.searchCursor]
 		m.centerLat = result.Lat
 		m.centerLng = result.Lng
+		m.jumpTarget = result.Name
 		m.mode = modePan
 		m.searchResults = nil
-		return m, m.fetchTiles()
+		return m.startFetch()
 	case "esc", "q":
 		m.mode = modePan
 		m.searchResults = nil
@@ -297,22 +322,23 @@ func (m OSMMapModel) View() string {
 		if mapPart == "" {
 			mapPart = m.viewLoading()
 		}
-		return strings.Join([]string{
-			mapPart,
-			m.renderStatus(),
-			"Search: " + m.searchInput.View(),
-		}, "\n")
+		var bottomLine string
+		if m.searching {
+			bottomLine = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("208")).
+				Render("⟳ Searching…")
+		} else {
+			bottomLine = "Search: " + m.searchInput.View()
+		}
+		return strings.Join([]string{mapPart, m.renderStatus(), bottomLine}, "\n")
 
 	case modeSearchResults:
-		mapPart := m.rendered
-		if mapPart == "" {
-			mapPart = m.viewLoading()
+		panel := m.renderSearchPanel()
+		totalH := m.height + 10
+		if m.width > 0 && totalH > 0 {
+			return lipgloss.Place(m.width, totalH, lipgloss.Center, lipgloss.Center, panel)
 		}
-		return strings.Join([]string{
-			mapPart,
-			m.renderStatus(),
-			m.renderSearchPanel(),
-		}, "\n")
+		return panel
 	}
 
 	if m.rendered == "" {
@@ -408,22 +434,28 @@ func (m OSMMapModel) viewLoading() string {
 	return content
 }
 
-// renderSearchPanel renders a styled results list shown below the map.
+// renderSearchPanel renders a centered floating results panel.
 func (m OSMMapModel) renderSearchPanel() string {
-	panelWidth := 60
+	panelWidth := 64
 	if m.width > 0 && m.width < panelWidth+4 {
 		panelWidth = m.width - 4
 	}
 
+	header := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("208")).
+		Bold(true).
+		Render("Search Results")
+
 	var rows []string
 	for i, result := range m.searchResults {
 		cursor := "  "
-		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-		coordStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("239")).PaddingLeft(4)
+		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+		coordStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).PaddingLeft(4)
 
 		if i == m.searchCursor {
 			cursor = "▸ "
 			nameStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true)
+			coordStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244")).PaddingLeft(4)
 		}
 
 		maxNameLen := panelWidth - 6
@@ -441,14 +473,15 @@ func (m OSMMapModel) renderSearchPanel() string {
 	body := strings.Join(rows, "\n")
 	footer := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("241")).
-		Render("↑↓ navigate  │  Enter: jump  │  Esc: cancel")
+		Render("↑↓ navigate  │  Enter jump  │  Esc cancel")
 
 	panel := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("208")).
-		Padding(0, 1).
+		Background(lipgloss.Color("232")).
+		Padding(1, 2).
 		Width(panelWidth).
-		Render(body + "\n" + footer)
+		Render(header + "\n\n" + body + "\n\n" + footer)
 
 	return panel
 }
@@ -471,7 +504,24 @@ func (m OSMMapModel) renderStatus() string {
 	}
 
 	if m.loading {
-		parts = append(parts, "⟳ Loading…")
+		total := m.tilesTotal
+		if total <= 0 {
+			total = mapGridSize * mapGridSize
+		}
+		const bw = 10
+		filled := (m.tilesLoaded * bw) / total
+		if filled > bw {
+			filled = bw
+		}
+		bar := strings.Repeat("█", filled) + strings.Repeat("░", bw-filled)
+		label := "Loading"
+		if m.jumpTarget != "" {
+			label = "Loading " + m.jumpTarget
+			if len(label) > 30 {
+				label = label[:29] + "…"
+			}
+		}
+		parts = append(parts, fmt.Sprintf("⟳ %s [%s] %d/%d", label, bar, m.tilesLoaded, total))
 	}
 
 	if m.mode == modeDraw {
