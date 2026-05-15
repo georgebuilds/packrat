@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/georgebuilds/packrat/internal/cli"
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/deps"
 )
@@ -16,17 +17,11 @@ func main() {
 
 	repoURL := os.Args[1]
 
-	manifestPath, err := config.DefaultManifestPath()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
+	manifestPath, err := cli.ManifestPath()
+	cli.FailOnError(err, "Error")
 
 	manifest, err := config.LoadManifest(manifestPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading manifest %s: %v\n", manifestPath, err)
-		os.Exit(1)
-	}
+	cli.FailOnError(err, "Error loading manifest %s", manifestPath)
 
 	var targetRepo config.Repo
 	found := false
@@ -44,10 +39,7 @@ func main() {
 	}
 
 	result, err := deps.Resolve(targetRepo, manifest.Settings.StorageBase)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
+	cli.FailOnError(err, "Error")
 
 	fmt.Printf("Repository: %s\n", result.RepoURL)
 	fmt.Printf("Plugins run: %v\n", result.PluginsRun)

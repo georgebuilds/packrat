@@ -3,62 +3,47 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
+	"github.com/georgebuilds/packrat/internal/cli"
 	"github.com/georgebuilds/packrat/internal/rss"
 )
 
 func main() {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
-		os.Exit(1)
-	}
-	manifestPath := filepath.Join(home, ".packrat", "packrat.toml")
+	manifestPath, err := cli.ManifestPath()
+	cli.FailOnError(err, "fatal")
 
-	fmt.Println("packrat-rss — RSS/Atom feed archival")
-	fmt.Println(strings.Repeat("─", 40))
+	cli.PrintHeader(os.Stdout, "packrat-rss — RSS/Atom feed archival")
 
 	results, err := rss.Sync(manifestPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
-		os.Exit(1)
-	}
+	cli.FailOnError(err, "fatal")
 
 	if len(results) == 0 {
 		fmt.Println("No feeds found in manifest.")
 		return
 	}
 
-	var synced, unchanged, skipped, failed int
+	var c cli.Counter
 	for _, r := range results {
+		lbl := cli.Label(r.Name, r.FeedURL)
 		switch {
 		case r.Error != nil:
-			failed++
-			fmt.Printf("  ✗  %s\n     %v\n", label(r), r.Error)
+			c.Inc("failed")
+			fmt.Printf("  ✗  %s\n     %v\n", lbl, r.Error)
 		case r.Action == "synced":
-			synced++
-			fmt.Printf("  ✓  %-55s  +%d items  %v\n", label(r), r.NewItems, r.Duration.Round(1e6))
+			c.Inc("synced")
+			fmt.Printf("  ✓  %-55s  +%d items  %v\n", lbl, r.NewItems, r.Duration.Round(1e6))
 		case r.Action == "unchanged":
-			unchanged++
-			fmt.Printf("  -  %s  (no new items)\n", label(r))
+			c.Inc("unchanged")
+			fmt.Printf("  -  %s  (no new items)\n", lbl)
 		default:
-			skipped++
-			fmt.Printf("  -  %s  (skipped)\n", label(r))
+			c.Inc("skipped")
+			fmt.Printf("  -  %s  (skipped)\n", lbl)
 		}
 	}
 
 	fmt.Printf("\nDone: %d synced, %d unchanged, %d skipped, %d errors\n",
-		synced, unchanged, skipped, failed)
-	if failed > 0 {
+		c.Get("synced"), c.Get("unchanged"), c.Get("skipped"), c.Get("failed"))
+	if c.Get("failed") > 0 {
 		os.Exit(1)
 	}
-}
-
-func label(r rss.SyncResult) string {
-	if r.Name != "" {
-		return fmt.Sprintf("%s (%s)", r.Name, r.FeedURL)
-	}
-	return r.FeedURL
 }

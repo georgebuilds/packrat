@@ -3,28 +3,19 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
+	"github.com/georgebuilds/packrat/internal/cli"
 	"github.com/georgebuilds/packrat/internal/git"
 )
 
 func main() {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
-		os.Exit(1)
-	}
-	manifestPath := filepath.Join(home, ".packrat", "packrat.toml")
+	manifestPath, err := cli.ManifestPath()
+	cli.FailOnError(err, "fatal")
 
-	fmt.Println("packrat-sync — Git mirror sync")
-	fmt.Println(strings.Repeat("─", 40))
+	cli.PrintHeader(os.Stdout, "packrat-sync — Git mirror sync")
 
 	summary, err := git.Sync(manifestPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
-		os.Exit(1)
-	}
+	cli.FailOnError(err, "fatal")
 
 	if summary.TotalProcessed() == 0 {
 		fmt.Println("No repos found in manifest.")
