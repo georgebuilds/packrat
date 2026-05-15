@@ -1,0 +1,114 @@
+version: 2
+
+project_name: packrat
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: packrat
+    main: ./cmd/packrat
+    binary: packrat
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.Date}}
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: default
+    format: tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        format: zip
+    files:
+      - README.md
+      - LICENSE
+      - plugins/*.sh
+
+checksum:
+  name_template: "checksums.txt"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+
+brews:
+  - repository:
+      owner: georgebuilds
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/georgebuilds/packrat"
+    description: "TUI tool for archiving Git repos, IPFS snapshots, Wikipedia, RSS feeds, and OpenStreetMap data"
+    license: "MIT"
+    install: |
+      bin.install "packrat"
+
+      # Install built-in plugins
+      (share/"packrat"/"plugins").install Dir["plugins/*.sh"]
+    test: |
+      system "#{bin}/packrat", "--version"
+    dependencies:
+      - name: git
+      - name: git-lfs
+        type: optional
+
+nfpms:
+  - id: packages
+    package_name: packrat
+    vendor: georgebuilds
+    homepage: "https://github.com/georgebuilds/packrat"
+    maintainer: "George "
+    description: "TUI tool for archiving Git repos, IPFS snapshots, Wikipedia, RSS feeds, and OpenStreetMap data"
+    license: "MIT"
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    contents:
+      - src: plugins/*.sh
+        dst: /usr/share/packrat/plugins/
+        file_info:
+          mode: 0755
+      - src: README.md
+        dst: /usr/share/doc/packrat/README.md
+    dependencies:
+      - git
+    recommends:
+      - git-lfs
+      - jq
+
+chocolateys:
+  - name: packrat
+    owners: georgebuilds
+    authors: georgebuilds
+    project_url: "https://github.com/georgebuilds/packrat"
+    license_url: "https://github.com/georgebuilds/packrat/blob/main/LICENSE"
+    require_license_acceptance: false
+    bug_tracker_url: "https://github.com/georgebuilds/packrat/issues"
+    description: "TUI tool for archiving Git repos, IPFS snapshots, Wikipedia, RSS feeds, and OpenStreetMap data"
+    tags: "git ipfs archive backup osm wikipedia rss tui"
+    api_key: "{{ .Env.CHOCOLATEY_API_KEY }}"

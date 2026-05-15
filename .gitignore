@@ -1,0 +1,18 @@
+# Binaries
+/packrat
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test coverage
+*.out
+coverage.html
+
+# Local runtime
+.packrat/
+
+# Editor
+.vscode/
+.idea/
+*.swp

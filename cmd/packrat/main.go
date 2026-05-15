@@ -1,0 +1,179 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/georgebuilds/packrat/internal/config"
+	"github.com/georgebuilds/packrat/internal/git"
+	"github.com/georgebuilds/packrat/internal/ipfs"
+	"github.com/georgebuilds/packrat/internal/rss"
+	"github.com/georgebuilds/packrat/internal/ui"
+	"github.com/georgebuilds/packrat/internal/wiki"
+)
+
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "add":
+			runAdd(os.Args[2:])
+			return
+		case "sync":
+			runSync(os.Args[2:])
+			return
+		case "version", "--version", "-v":
+			fmt.Printf("packrat %s (commit: %s, built: %s)\n", version, commit, date)
+			return
+		case "help", "--help", "-h":
+			printUsage()
+			return
+		}
+	}
+
+	if err := ui.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// runAdd handles: packrat add <url> [--lfs] [--branches=a,b] [--disabled]
+func runAdd(args []string) {
+	fs := flag.NewFlagSet("add", flag.ExitOnError)
+	lfs := fs.Bool("lfs", false, "fetch Git LFS objects")
+	branches := fs.String("branches", "", "comma-separated branch names (empty = all)")
+	disabled := fs.Bool("disabled", false, "add repo in disabled state")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: packrat add <url> [--lfs] [--branches=main,develop] [--disabled]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		os.Exit(1)
+	}
+
+	url := fs.Arg(0)
+	if url == "" {
+		fs.Usage()
+		os.Exit(1)
+	}
+
+	var branchList []string
+	if *branches != "" {
+		for _, b := range strings.Split(*branches, ",") {
+			if b = strings.TrimSpace(b); b != "" {
+				branchList = append(branchList, b)
+			}
+		}
+	}
+
+	repo := config.Repo{
+		URL:      url,
+		Branches: branchList,
+		LFS:      *lfs,
+		Enabled:  !*disabled,
+	}
+
+	manifestPath, err := config.DefaultManifestPath()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := config.AddRepo(manifestPath, repo); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("Added %s\n", url)
+	if len(branchList) > 0 {
+		fmt.Printf("Branches: %s\n", strings.Join(branchList, ", "))
+	}
+	if *lfs {
+		fmt.Println("LFS: enabled")
+	}
+	if *disabled {
+		fmt.Println("State: disabled")
+	}
+}
+
+// runSync runs a full sync across all source types, optionally silently.
+func runSync(args []string) {
+	fs := flag.NewFlagSet("sync", flag.ExitOnError)
+	quiet := fs.Bool("quiet", false, "suppress all output (for scheduled/cron runs)")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(1)
+	}
+
+	if *quiet {
+		devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err == nil {
+			os.Stdout = devNull
+			os.Stderr = devNull
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	manifestPath := filepath.Join(home, ".packrat", "packrat.toml")
+
+	exitCode := 0
+
+	gitSum, err := git.Sync(manifestPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git sync error: %v\n", err)
+		exitCode = 1
+	} else if gitSum != nil && gitSum.HasErrors() {
+		exitCode = 1
+	}
+
+	if _, err := ipfs.Sync(manifestPath); err != nil {
+		fmt.Fprintf(os.Stderr, "ipfs sync error: %v\n", err)
+		exitCode = 1
+	}
+
+	if _, err := wiki.Sync(manifestPath); err != nil {
+		fmt.Fprintf(os.Stderr, "wiki sync error: %v\n", err)
+		exitCode = 1
+	}
+
+	if _, err := rss.Sync(manifestPath); err != nil {
+		fmt.Fprintf(os.Stderr, "rss sync error: %v\n", err)
+		exitCode = 1
+	}
+
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+func printUsage() {
+	fmt.Print(`packrat — Git & IPFS Archival
+
+Usage:
+  packrat               launch interactive TUI
+  packrat add <url>     add a repository (headless)
+  packrat sync          run full sync (all sources)
+  packrat version       print version and exit
+
+Add flags:
+  --lfs                 fetch Git LFS objects
+  --branches=a,b        track specific branches (default: all)
+  --disabled            add in disabled state
+
+Sync flags:
+  --quiet               suppress all output (for cron/scheduled use)
+
+`)
+}
+

@@ -1,0 +1,69 @@
+# Packrat archival manifest
+# Location: ~/.packrat/packrat.toml
+
+[settings]
+# Base directory for all archived content
+# Can point to NAS mount, external drive, or local directory
+storage_base = "/mnt/nas/packrat"  # or ~/packrat-data, /Volumes/Archive, etc
+
+[[repos]]
+url = "https://github.com/laravel/framework"
+branches = ["main"]  # Empty = all branches, ["main"] = main only
+enabled = true
+
+[[repos]]
+url = "https://github.com/charmbracelet/bubbletea"
+branches = ["main", "v0.27.x"]
+enabled = true
+
+# IPFS snapshots (gateway-based fetching)
+[[snapshots]]
+url = "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+name = "example-dataset"
+enabled = true
+
+[[snapshots]]
+url = "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+name = "another-archive"
+enabled = false
+
+# Wikipedia pages
+[[wiki_pages]]
+url = "https://en.wikipedia.org/wiki/Go_(programming_language)"
+name = "Go Programming Language"
+enabled = true
+
+[[wiki_pages]]
+url = "https://en.wikipedia.org/wiki/SQLite"
+name = "SQLite"
+enabled = true
+
+# RSS/Atom feeds
+[[feeds]]
+url = "https://astralcodexten.substack.com/feed"
+name = "Astral Codex Ten"
+type = "rss"
+enabled = true
+
+[[feeds]]
+url = "https://go.dev/blog/feed.atom"
+name = "Go Blog"
+type = "atom"
+enabled = true
+
+# OpenStreetMap region extracts
+[[osm_regions]]
+name = "Oklahoma"
+source = "geofabrik"  # URL resolved automatically from Geofabrik catalogue
+enabled = true
+
+# Custom extract with explicit bbox and URL
+[[osm_regions]]
+name = "Tulsa Metro"
+source = "custom"
+url = "https://custom-extract-service.example/tulsa.osm.pbf"
+min_lat = 36.0
+min_lng = -96.1
+max_lat = 36.3
+max_lng = -95.8
+enabled = false
