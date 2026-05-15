@@ -1,9 +1,11 @@
 package ipfs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,12 +20,25 @@ import (
 const (
 	localDaemonGateway = "http://127.0.0.1:8080"
 	publicGateway      = "https://ipfs.io"
-
-	// 5-minute timeout: large IPFS payloads can be slow over public gateways.
-	httpTimeout = 5 * time.Minute
 )
 
-var httpClient = &http.Client{Timeout: httpTimeout}
+// httpClient bounds the connect/header phase rather than the entire transfer:
+// IPFS payloads can stream for a long time, but if a gateway is wedged we
+// want to fail fast. Body reads are unbounded; callers control overall
+// duration via context.
+var httpClient = &http.Client{
+	Timeout: 0,
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
 
 // ---------------------------------------------------------------------------
 // Structured error type
@@ -79,53 +94,69 @@ type snapshotMeta struct {
 // If {dir}/content already exists the download is skipped — IPFS content is
 // immutable by CID so re-downloading is never necessary.
 //
+// On success Download returns the destination directory and the byte count
+// written so callers don't have to recompute the path or re-stat the file.
+//
 // TODO(phase2): handle directory CIDs (currently saved as a single flat file).
-func Download(snapshotURL, storageBase string) error {
+func Download(snapshotURL, storageBase string) (destDir string, size int64, err error) {
 	cid, err := extractCID(snapshotURL)
 	if err != nil {
-		return &IPFSError{Op: "parse-cid", SnapshotURL: snapshotURL, Err: err}
+		return "", 0, &IPFSError{Op: "parse-cid", SnapshotURL: snapshotURL, Err: err}
 	}
 
-	destDir, err := storage.SnapshotPath(storageBase, snapshotURL)
+	destDir, err = storage.SnapshotPath(storageBase, snapshotURL)
 	if err != nil {
-		return &IPFSError{Op: "download", SnapshotURL: snapshotURL, Err: err}
+		return "", 0, &IPFSError{Op: "download", SnapshotURL: snapshotURL, Err: err}
 	}
 
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return &IPFSError{Op: "download", SnapshotURL: snapshotURL,
+		return destDir, 0, &IPFSError{Op: "download", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("cannot create snapshot dir: %w", err)}
 	}
 
 	contentPath := filepath.Join(destDir, "content")
-	if _, err := os.Stat(contentPath); err == nil {
-		return nil // already downloaded
+	metaPath := filepath.Join(destDir, "metadata.json")
+	if fi, err := os.Stat(contentPath); err == nil {
+		// Already present — return existing size if metadata is readable,
+		// otherwise fall back to the on-disk file size.
+		if n := readMetaSize(metaPath); n > 0 {
+			return destDir, n, nil
+		}
+		return destDir, fi.Size(), nil
 	}
 
 	body, gatewayUsed, err := fetchContent(cid)
 	if err != nil {
-		return &IPFSError{Op: "download", SnapshotURL: snapshotURL, Err: err}
+		return destDir, 0, &IPFSError{Op: "download", SnapshotURL: snapshotURL, Err: err}
 	}
 	defer body.Close()
 
-	f, err := os.Create(contentPath)
+	// Stream to a temp file beside the final path, then atomically rename.
+	tempPath := contentPath + ".tmp"
+	f, err := os.Create(tempPath)
 	if err != nil {
-		return &IPFSError{Op: "write", SnapshotURL: snapshotURL,
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("cannot create content file: %w", err)}
 	}
 
 	n, copyErr := io.Copy(f, body)
 	closeErr := f.Close()
 	if copyErr != nil {
-		os.Remove(contentPath)
-		return &IPFSError{Op: "write", SnapshotURL: snapshotURL,
+		os.Remove(tempPath)
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("streaming download: %w", copyErr)}
 	}
 	if closeErr != nil {
-		os.Remove(contentPath)
-		return &IPFSError{Op: "write", SnapshotURL: snapshotURL,
+		os.Remove(tempPath)
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("closing content file: %w", closeErr)}
 	}
 
+	// Write metadata BEFORE renaming the content into place. If meta-write
+	// fails we abort and clean up the temp content. If the rename succeeds
+	// but a later step crashes, callers must verify both the content file
+	// and metadata.json exist — meta-without-file is a tolerable partial
+	// state since lookups already need an existence check.
 	meta := snapshotMeta{
 		URL:         snapshotURL,
 		CID:         cid,
@@ -133,13 +164,19 @@ func Download(snapshotURL, storageBase string) error {
 		Size:        n,
 		GatewayUsed: gatewayUsed,
 	}
-	if err := writeMeta(filepath.Join(destDir, "metadata.json"), meta); err != nil {
-		// Non-fatal: content is safe, just log via returned error context.
-		return &IPFSError{Op: "write", SnapshotURL: snapshotURL,
+	if err := writeMeta(metaPath, meta); err != nil {
+		os.Remove(tempPath)
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("metadata write: %w", err)}
 	}
 
-	return nil
+	if err := os.Rename(tempPath, contentPath); err != nil {
+		os.Remove(tempPath)
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
+			Err: fmt.Errorf("finalising content file: %w", err)}
+	}
+
+	return destDir, n, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +211,7 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 
 		// Check whether content already exists before paying the path
 		// computation cost — fast-path for the common case.
-		destDir, pathErr := storage.SnapshotPath(m.Settings.StorageBase, snap.URL)
-		if pathErr == nil {
+		if destDir, pathErr := storage.SnapshotPath(m.Settings.StorageBase, snap.URL); pathErr == nil {
 			if _, statErr := os.Stat(filepath.Join(destDir, "content")); statErr == nil {
 				r.Action = "skipped"
 				r.Duration = time.Since(start)
@@ -184,7 +220,8 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 			}
 		}
 
-		if err := Download(snap.URL, m.Settings.StorageBase); err != nil {
+		destDir, size, err := Download(snap.URL, m.Settings.StorageBase)
+		if err != nil {
 			r.Action = "error"
 			r.Error = err
 			r.Duration = time.Since(start)
@@ -192,8 +229,10 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 			continue
 		}
 
-		// Read size from written metadata for the result.
-		if destDir != "" {
+		r.Size = size
+		// Defensive fallback: if Download didn't surface a size (shouldn't
+		// happen on the success path), read it from the metadata file.
+		if r.Size == 0 && destDir != "" {
 			r.Size = readMetaSize(filepath.Join(destDir, "metadata.json"))
 		}
 		r.Action = "downloaded"
@@ -210,23 +249,36 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 
 // extractCID parses snapshotURL and returns the raw CID string.
 // Handles ipfs://CID and https://ipfs.io/ipfs/CID (or any /ipfs/ gateway path).
+//
+// IMPORTANT: url.Parse lowercases u.Host, but CIDv0 ("Qm…") is mixed-case
+// base58 — lowercasing corrupts the CID. For ipfs:// URLs we therefore strip
+// the scheme manually from the raw string.
 func extractCID(snapshotURL string) (string, error) {
+	if strings.HasPrefix(snapshotURL, "ipfs://") {
+		rest := strings.TrimPrefix(snapshotURL, "ipfs://")
+		cid := strings.SplitN(rest, "/", 2)[0]
+		if cid == "" {
+			return "", fmt.Errorf("empty CID in ipfs:// URL")
+		}
+		if _, err := storage.SafeSegment(cid); err != nil {
+			return "", fmt.Errorf("invalid CID %q: %w", cid, err)
+		}
+		return cid, nil
+	}
+
+	// HTTP gateway form. The CID lives in the path, which url.Parse leaves
+	// case-preserved, so it's safe to use here.
 	u, err := url.Parse(snapshotURL)
 	if err != nil {
 		return "", err
 	}
-
-	if u.Scheme == "ipfs" {
-		if u.Host == "" {
-			return "", fmt.Errorf("empty CID in ipfs:// URL")
-		}
-		return u.Host, nil
-	}
-
 	if idx := strings.Index(u.Path, "/ipfs/"); idx != -1 {
 		cid := u.Path[idx+len("/ipfs/"):]
 		cid = strings.SplitN(cid, "/", 2)[0]
 		if cid != "" {
+			if _, err := storage.SafeSegment(cid); err != nil {
+				return "", fmt.Errorf("invalid CID %q: %w", cid, err)
+			}
 			return cid, nil
 		}
 	}
@@ -236,24 +288,38 @@ func extractCID(snapshotURL string) (string, error) {
 
 // fetchContent tries the local IPFS daemon gateway first, then falls back to
 // the public gateway. Returns the response body (caller must close) and which
-// gateway was used ("local" | "public").
+// gateway was used ("local" | "public"). On total failure the returned error
+// includes both the local-daemon and public-gateway error messages so users
+// can diagnose either side.
 func fetchContent(cid string) (io.ReadCloser, string, error) {
+	ctx := context.Background()
+
+	var localErrMsg string
 	localURL := fmt.Sprintf("%s/ipfs/%s", localDaemonGateway, cid)
-	if resp, err := httpClient.Get(localURL); err == nil {
+	localReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, localURL, nil)
+	if resp, err := httpClient.Do(localReq); err == nil {
 		if resp.StatusCode == http.StatusOK {
 			return resp.Body, "local", nil
 		}
+		localErrMsg = fmt.Sprintf("local daemon returned HTTP %d", resp.StatusCode)
 		resp.Body.Close()
+	} else {
+		localErrMsg = fmt.Sprintf("local daemon unreachable: %v", err)
 	}
 
 	publicURL := fmt.Sprintf("%s/ipfs/%s", publicGateway, cid)
-	resp, err := httpClient.Get(publicURL)
+	publicReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, publicURL, nil)
+	if reqErr != nil {
+		return nil, "", fmt.Errorf("%s; building public-gateway request: %w", localErrMsg, reqErr)
+	}
+	resp, err := httpClient.Do(publicReq)
 	if err != nil {
-		return nil, "", fmt.Errorf("public gateway unreachable: %w", err)
+		return nil, "", fmt.Errorf("%s; public gateway unreachable: %w", localErrMsg, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, "", fmt.Errorf("public gateway returned HTTP %d for CID %s", resp.StatusCode, cid)
+		return nil, "", fmt.Errorf("%s; public gateway returned HTTP %d for CID %s",
+			localErrMsg, resp.StatusCode, cid)
 	}
 	return resp.Body, "public", nil
 }
