@@ -3,17 +3,33 @@ package rss
 import (
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/mmcdole/gofeed"
 	"github.com/georgebuilds/packrat/internal/config"
+	"github.com/georgebuilds/packrat/internal/storage"
+	"github.com/mmcdole/gofeed"
 
 	_ "modernc.org/sqlite"
 )
+
+// httpClient is a bounded HTTP client used for all outbound calls in this
+// package, including gofeed parsing.
+var httpClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 15 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+	},
+	Timeout: 2 * time.Minute,
+}
 
 // SyncResult records what happened for one feed during a sync run.
 type SyncResult struct {
@@ -33,108 +49,136 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 		return nil, err
 	}
 
-	var results []SyncResult
 	fp := gofeed.NewParser()
+	fp.Client = httpClient
 
+	var results []SyncResult
 	for _, feed := range manifest.Feeds {
-		start := time.Now()
+		results = append(results, syncFeed(feed, manifest.Settings.StorageBase, fp))
+	}
+	return results, nil
+}
 
-		if !feed.Enabled {
-			results = append(results, SyncResult{
-				FeedURL:  feed.URL,
-				Name:     feed.Name,
-				Action:   "skipped",
-				Duration: time.Since(start),
-			})
-			continue
-		}
+func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResult {
+	start := time.Now()
 
-		slug := slugify(feed.Name)
-		feedDir := filepath.Join(manifest.Settings.StorageBase, "feeds", slug)
-		itemsDir := filepath.Join(feedDir, "items")
-		if err := os.MkdirAll(itemsDir, 0o755); err != nil {
-			results = append(results, SyncResult{
-				FeedURL:  feed.URL,
-				Name:     feed.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		dbPath := filepath.Join(feedDir, "feed.db")
-		db, err := initFeedDB(dbPath)
-		if err != nil {
-			results = append(results, SyncResult{
-				FeedURL:  feed.URL,
-				Name:     feed.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-		defer db.Close()
-
-		parsedFeed, err := fp.ParseURL(feed.URL)
-		if err != nil {
-			results = append(results, SyncResult{
-				FeedURL:  feed.URL,
-				Name:     feed.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		newItems := 0
-		for _, item := range parsedFeed.Items {
-			var exists bool
-			db.QueryRow("SELECT 1 FROM items WHERE guid = ?", item.GUID).Scan(&exists)
-			if exists {
-				continue
-			}
-
-			contentHash := hashString(item.Content)
-			timestamp := time.Now().Unix()
-			contentFile := fmt.Sprintf("%d-%s.html", timestamp, slugify(item.Title))
-
-			contentPath := filepath.Join(itemsDir, contentFile)
-			os.WriteFile(contentPath, []byte(item.Content), 0o644)
-
-			var publishedAt int64
-			if item.PublishedParsed != nil {
-				publishedAt = item.PublishedParsed.Unix()
-			}
-
-			_, err = db.Exec(`
-				INSERT INTO items (guid, title, url, published_at, content_hash, content_file, fetched_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-			`, item.GUID, item.Title, item.Link,
-				publishedAt, contentHash, contentFile, timestamp)
-
-			if err == nil {
-				newItems++
-			}
-		}
-
-		action := "unchanged"
-		if newItems > 0 {
-			action = "synced"
-		}
-
-		results = append(results, SyncResult{
+	if !feed.Enabled {
+		return SyncResult{
 			FeedURL:  feed.URL,
 			Name:     feed.Name,
-			NewItems: newItems,
-			Action:   action,
+			Action:   "skipped",
 			Duration: time.Since(start),
-		})
+		}
 	}
 
-	return results, nil
+	slug := storage.Slugify(feed.Name)
+	feedDir := filepath.Join(storageBase, "feeds", slug)
+	itemsDir := filepath.Join(feedDir, "items")
+	if err := os.MkdirAll(itemsDir, 0o755); err != nil {
+		return SyncResult{
+			FeedURL:  feed.URL,
+			Name:     feed.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+
+	dbPath := filepath.Join(feedDir, "feed.db")
+	db, err := initFeedDB(dbPath)
+	if err != nil {
+		return SyncResult{
+			FeedURL:  feed.URL,
+			Name:     feed.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+	defer db.Close()
+
+	parsedFeed, err := fp.ParseURL(feed.URL)
+	if err != nil {
+		return SyncResult{
+			FeedURL:  feed.URL,
+			Name:     feed.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+
+	newItems := 0
+	for _, item := range parsedFeed.Items {
+		var seen int
+		err := db.QueryRow("SELECT 1 FROM items WHERE guid = ?", item.GUID).Scan(&seen)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return SyncResult{
+				FeedURL:  feed.URL,
+				Name:     feed.Name,
+				NewItems: newItems,
+				Action:   "skipped",
+				Error:    fmt.Errorf("lookup guid %q: %w", item.GUID, err),
+				Duration: time.Since(start),
+			}
+		}
+
+		contentHash := hashString(item.Content)
+		now := time.Now()
+		timestamp := now.Unix()
+		contentFile := fmt.Sprintf("%d-%s.html", now.UnixNano(), storage.Slugify(item.Title))
+
+		contentPath := filepath.Join(itemsDir, contentFile)
+		if err := os.WriteFile(contentPath, []byte(item.Content), 0o644); err != nil {
+			return SyncResult{
+				FeedURL:  feed.URL,
+				Name:     feed.Name,
+				NewItems: newItems,
+				Action:   "skipped",
+				Error:    fmt.Errorf("write item %q: %w", item.GUID, err),
+				Duration: time.Since(start),
+			}
+		}
+
+		var publishedAt int64
+		if item.PublishedParsed != nil {
+			publishedAt = item.PublishedParsed.Unix()
+		}
+
+		_, err = db.Exec(`
+			INSERT INTO items (guid, title, url, published_at, content_hash, content_file, fetched_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, item.GUID, item.Title, item.Link,
+			publishedAt, contentHash, contentFile, timestamp)
+		if err != nil {
+			os.Remove(contentPath)
+			return SyncResult{
+				FeedURL:  feed.URL,
+				Name:     feed.Name,
+				NewItems: newItems,
+				Action:   "skipped",
+				Error:    fmt.Errorf("insert item %q: %w", item.GUID, err),
+				Duration: time.Since(start),
+			}
+		}
+		newItems++
+	}
+
+	action := "unchanged"
+	if newItems > 0 {
+		action = "synced"
+	}
+
+	return SyncResult{
+		FeedURL:  feed.URL,
+		Name:     feed.Name,
+		NewItems: newItems,
+		Action:   action,
+		Duration: time.Since(start),
+	}
 }
 
 func initFeedDB(dbPath string) (*sql.DB, error) {
@@ -167,13 +211,4 @@ func initFeedDB(dbPath string) (*sql.DB, error) {
 func hashString(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("%x", h)
-}
-
-func slugify(s string) string {
-	s = strings.ToLower(s)
-	s = strings.ReplaceAll(s, " ", "-")
-	if len(s) > 50 {
-		s = s[:50]
-	}
-	return s
 }

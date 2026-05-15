@@ -3,11 +3,26 @@ package wiki
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
+
+// httpClient is a bounded HTTP client used for all outbound calls in this
+// package. Default http.Client has no timeout.
+var httpClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 15 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+	},
+	Timeout: 2 * time.Minute,
+}
 
 // SearchResult holds one Wikipedia search hit.
 type SearchResult struct {
@@ -26,7 +41,7 @@ func Search(query string, limit int) ([]SearchResult, error) {
 		"format":   {"json"},
 	}
 
-	resp, err := http.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
+	resp, err := httpClient.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +83,7 @@ func FetchArticle(title string) (string, error) {
 		"format":      {"json"},
 	}
 
-	resp, err := http.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
+	resp, err := httpClient.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
 	if err != nil {
 		return "", err
 	}
@@ -98,6 +113,8 @@ func ArticleURL(title string) string {
 	return "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(title, " ", "_"))
 }
 
+// Wikipedia search snippets contain only simple <span class="…">…</span>
+// markup; attribute values never contain '>', so a naive regex is safe.
 var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
 
 func stripHTML(s string) string {

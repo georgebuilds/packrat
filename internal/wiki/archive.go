@@ -3,10 +3,10 @@ package wiki
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/georgebuilds/packrat/internal/config"
+	"github.com/georgebuilds/packrat/internal/storage"
 	"github.com/georgebuilds/packrat/internal/web"
 )
 
@@ -29,96 +29,86 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 	}
 
 	var results []SyncResult
-
 	for _, page := range manifest.WikiPages {
-		start := time.Now()
-
-		if !page.Enabled {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "skipped",
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		slug := slugify(page.Name)
-		pageDir := filepath.Join(manifest.Settings.StorageBase, "wikipedia", slug)
-		contentDir := filepath.Join(pageDir, "content")
-		if err := os.MkdirAll(contentDir, 0o755); err != nil {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		dbPath := filepath.Join(pageDir, "archive.db")
-		db, err := web.InitDB(dbPath)
-		if err != nil {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-		defer db.Close()
-
-		changed, err := web.HasChanged(page.URL, db)
-		if err != nil {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		if !changed {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "unchanged",
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		meta, err := web.Fetch(page.URL, contentDir, db)
-		if err != nil {
-			results = append(results, SyncResult{
-				PageURL:  page.URL,
-				Name:     page.Name,
-				Action:   "skipped",
-				Error:    err,
-				Duration: time.Since(start),
-			})
-			continue
-		}
-
-		results = append(results, SyncResult{
-			PageURL:  page.URL,
-			Name:     page.Name,
-			Action:   "archived",
-			Size:     meta.Size,
-			Duration: time.Since(start),
-		})
+		results = append(results, syncPage(page, manifest.Settings.StorageBase))
 	}
-
 	return results, nil
 }
 
-func slugify(s string) string {
-	s = strings.ToLower(s)
-	s = strings.ReplaceAll(s, " ", "-")
-	return s
+func syncPage(page config.WikiPage, storageBase string) SyncResult {
+	start := time.Now()
+
+	if !page.Enabled {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "skipped",
+			Duration: time.Since(start),
+		}
+	}
+
+	slug := storage.Slugify(page.Name)
+	pageDir := filepath.Join(storageBase, "wikipedia", slug)
+	contentDir := filepath.Join(pageDir, "content")
+	if err := os.MkdirAll(contentDir, 0o755); err != nil {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+
+	dbPath := filepath.Join(pageDir, "archive.db")
+	db, err := web.InitDB(dbPath)
+	if err != nil {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+	defer db.Close()
+
+	changed, err := web.HasChanged(page.URL, db)
+	if err != nil {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+
+	if !changed {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "unchanged",
+			Duration: time.Since(start),
+		}
+	}
+
+	meta, err := web.Fetch(page.URL, contentDir, db)
+	if err != nil {
+		return SyncResult{
+			PageURL:  page.URL,
+			Name:     page.Name,
+			Action:   "skipped",
+			Error:    err,
+			Duration: time.Since(start),
+		}
+	}
+
+	return SyncResult{
+		PageURL:  page.URL,
+		Name:     page.Name,
+		Action:   "archived",
+		Size:     meta.Size,
+		Duration: time.Since(start),
+	}
 }

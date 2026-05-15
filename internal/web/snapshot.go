@@ -1,10 +1,13 @@
 package web
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +15,20 @@ import (
 
 	_ "modernc.org/sqlite"
 )
+
+// httpClient is a bounded HTTP client used for all outbound fetches in this
+// package. Default http.Client has no timeout, which would let a stalled
+// server hang the snapshot loop indefinitely.
+var httpClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 15 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+	},
+	Timeout: 2 * time.Minute,
+}
 
 // SnapshotMetadata describes a single fetched snapshot.
 type SnapshotMetadata struct {
@@ -49,24 +66,30 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-// Fetch downloads url, saves the body to destDir/<timestamp>.html, and
-// records metadata in db. The write is atomic (temp file → rename).
+// Fetch downloads url, saves the body to destDir/<timestamp>-<rand>.html, and
+// records metadata in db. The write is atomic (temp file → rename); if the
+// DB insert fails after rename, the renamed file is removed to avoid orphans.
 func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
-	resp, err := http.Get(url)
+	resp, err := httpClient.Get(url)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
 	}
 
 	hash := sha256.New()
 	tee := io.TeeReader(resp.Body, hash)
 
-	timestamp := time.Now().Unix()
-	contentFile := fmt.Sprintf("%d.html", timestamp)
+	suffix, err := randHex(8)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	timestamp := now.Unix()
+	contentFile := fmt.Sprintf("%d-%s.html", now.UnixNano(), suffix)
 	tempPath := filepath.Join(destDir, contentFile+".tmp")
 	finalPath := filepath.Join(destDir, contentFile)
 
@@ -98,6 +121,7 @@ func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
 		VALUES (?, ?, ?, ?, ?)
 	`, url, timestamp, contentHash, contentFile, size)
 	if err != nil {
+		os.Remove(finalPath)
 		return nil, err
 	}
 
@@ -111,7 +135,8 @@ func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
 
 // HasChanged returns true when url's current content hash differs from the
 // most recently stored hash. Returns true (treat as changed) when no prior
-// snapshot exists.
+// snapshot exists. A non-2xx response is reported as an error so callers
+// skip the URL rather than archive an error page.
 func HasChanged(url string, db *sql.DB) (bool, error) {
 	var lastHash string
 	err := db.QueryRow(`
@@ -128,11 +153,15 @@ func HasChanged(url string, db *sql.DB) (bool, error) {
 		return false, err
 	}
 
-	resp, err := http.Get(url)
+	resp, err := httpClient.Get(url)
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
+	}
 
 	h := sha256.New()
 	if _, err := io.Copy(h, resp.Body); err != nil {
@@ -141,4 +170,12 @@ func HasChanged(url string, db *sql.DB) (bool, error) {
 	currentHash := fmt.Sprintf("%x", h.Sum(nil))
 
 	return currentHash != lastHash, nil
+}
+
+func randHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
