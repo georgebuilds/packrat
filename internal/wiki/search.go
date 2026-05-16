@@ -24,6 +24,34 @@ var httpClient = &http.Client{
 	Timeout: 2 * time.Minute,
 }
 
+// userAgent satisfies Wikipedia's User-Agent policy, which rejects the
+// default Go-http-client UA with an HTML "please specify a User-Agent"
+// page that breaks JSON decoding.
+// https://meta.wikimedia.org/wiki/User-Agent_policy
+const userAgent = "packrat/0.1 (+https://github.com/georgebuilds/packrat)"
+
+// getJSON issues a GET with a polite User-Agent, enforces a 2xx status,
+// and decodes the JSON body into dest.
+func getJSON(rawURL string, dest any) error {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("wikipedia: HTTP %s", resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(dest)
+}
+
 // SearchResult holds one Wikipedia search hit.
 type SearchResult struct {
 	Title   string
@@ -41,12 +69,6 @@ func Search(query string, limit int) ([]SearchResult, error) {
 		"format":   {"json"},
 	}
 
-	resp, err := httpClient.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
 	var data struct {
 		Query struct {
 			Search []struct {
@@ -57,7 +79,7 @@ func Search(query string, limit int) ([]SearchResult, error) {
 		} `json:"query"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := getJSON("https://en.wikipedia.org/w/api.php?"+params.Encode(), &data); err != nil {
 		return nil, err
 	}
 
@@ -83,12 +105,6 @@ func FetchArticle(title string) (string, error) {
 		"format":      {"json"},
 	}
 
-	resp, err := httpClient.Get("https://en.wikipedia.org/w/api.php?" + params.Encode())
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
 	var data struct {
 		Query struct {
 			Pages map[string]struct {
@@ -97,7 +113,7 @@ func FetchArticle(title string) (string, error) {
 		} `json:"query"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := getJSON("https://en.wikipedia.org/w/api.php?"+params.Encode(), &data); err != nil {
 		return "", err
 	}
 
