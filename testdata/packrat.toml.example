@@ -37,6 +37,9 @@ enabled = true
 url = "https://en.wikipedia.org/wiki/SQLite"
 name = "SQLite"
 enabled = true
+# depth = N also archives related Wikipedia articles linked from this page,
+# up to N hops deep. 0 (or omitted) = just this page. Capped at 3.
+depth = 1
 
 # RSS/Atom feeds
 [[feeds]]

@@ -13,7 +13,15 @@ type WikiPage struct {
 	URL     string `toml:"url"`
 	Name    string `toml:"name"`
 	Enabled bool   `toml:"enabled"`
+	// Depth is the number of hops of related-article fetches to follow from
+	// the root page. 0 (or omitted) archives only this page; the runtime
+	// crawler clamps the effective depth to MaxWikiDepth.
+	Depth int `toml:"depth,omitempty"`
 }
+
+// MaxWikiDepth caps WikiPage.Depth at both manifest-validation and
+// runtime-crawl boundaries (defense in depth).
+const MaxWikiDepth = 3
 
 type Feed struct {
 	URL     string `toml:"url"`
@@ -74,6 +82,16 @@ func LoadManifest(path string) (*Manifest, error) {
 	var m Manifest
 	if _, err := toml.DecodeFile(path, &m); err != nil {
 		return nil, err
+	}
+	// Clamp WikiPage.Depth at the manifest boundary so consumers don't have
+	// to repeat the bounds check. Runtime crawl re-clamps as defense in depth.
+	for i := range m.WikiPages {
+		if m.WikiPages[i].Depth < 0 {
+			m.WikiPages[i].Depth = 0
+		}
+		if m.WikiPages[i].Depth > MaxWikiDepth {
+			m.WikiPages[i].Depth = MaxWikiDepth
+		}
 	}
 	return &m, nil
 }

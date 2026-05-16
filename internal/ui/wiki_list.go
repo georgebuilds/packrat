@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/wiki"
@@ -19,6 +21,7 @@ const (
 	wikiModeSearch
 	wikiModeSearchResults
 	wikiModeArticleView
+	wikiModeAddOptions // depth prompt before saving from the article view
 )
 
 // ---------------------------------------------------------------------------
@@ -69,6 +72,10 @@ type wikiListModel struct {
 	articleErr      error
 	articleSaved    bool
 	articleSaveErr  error
+
+	// add-options (depth) form
+	depthInput textinput.Model
+	addErr     string
 }
 
 func newWikiListModel(manifestPath string) wikiListModel {
@@ -83,12 +90,18 @@ func newWikiListModel(manifestPath string) wikiListModel {
 	si.CharLimit = 200
 	si.Width = fallbackWidth - 10
 
+	di := textinput.New()
+	di.Placeholder = "0 (just this page)"
+	di.CharLimit = 1
+	di.Width = 8
+
 	vp := viewport.New(fallbackWidth-8, 20)
 
 	return wikiListModel{
 		manifestPath:    manifestPath,
 		pages:           pages,
 		searchInput:     si,
+		depthInput:      di,
 		articleViewport: vp,
 	}
 }
@@ -230,11 +243,47 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 			m.mode = wikiModeSearchResults
 		case "a":
 			if !m.articleSaved {
-				return m, m.saveToManifest()
+				m.mode = wikiModeAddOptions
+				m.depthInput.SetValue("")
+				m.addErr = ""
+				m.depthInput.Focus()
+				return m, textinput.Blink
 			}
 		default:
 			var cmd tea.Cmd
 			m.articleViewport, cmd = m.articleViewport.Update(msg)
+			return m, cmd
+		}
+
+	case wikiModeAddOptions:
+		switch msg.String() {
+		case "esc":
+			m.mode = wikiModeArticleView
+			m.depthInput.Blur()
+			m.addErr = ""
+			return m, nil
+		case "enter":
+			raw := strings.TrimSpace(m.depthInput.Value())
+			depth := 0
+			if raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil {
+					m.addErr = "depth must be an integer"
+					return m, nil
+				}
+				if n < 0 || n > config.MaxWikiDepth {
+					m.addErr = fmt.Sprintf("depth must be between 0 and %d", config.MaxWikiDepth)
+					return m, nil
+				}
+				depth = n
+			}
+			m.addErr = ""
+			m.mode = wikiModeArticleView
+			m.depthInput.Blur()
+			return m, m.saveToManifestWithDepth(depth)
+		default:
+			var cmd tea.Cmd
+			m.depthInput, cmd = m.depthInput.Update(msg)
 			return m, cmd
 		}
 	}
@@ -242,7 +291,7 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m wikiListModel) saveToManifest() tea.Cmd {
+func (m wikiListModel) saveToManifestWithDepth(depth int) tea.Cmd {
 	manifestPath := m.manifestPath
 	title := m.articleTitle
 	articleURL := m.articleURL
@@ -260,6 +309,7 @@ func (m wikiListModel) saveToManifest() tea.Cmd {
 			URL:     articleURL,
 			Name:    title,
 			Enabled: true,
+			Depth:   depth,
 		})
 		return wikiPageSavedMsg{config.WriteManifest(manifestPath, manifest)}
 	}
@@ -274,6 +324,8 @@ func (m wikiListModel) hints() []string {
 		return []string{"enter view", "↑↓ navigate", "esc back"}
 	case wikiModeArticleView:
 		return []string{"j/k scroll", "a add", "esc back"}
+	case wikiModeAddOptions:
+		return []string{"enter save", "esc cancel"}
 	default:
 		return []string{"s search", "esc back", "q quit"}
 	}
@@ -291,6 +343,8 @@ func (m wikiListModel) View() string {
 		return m.viewSearchResults()
 	case wikiModeArticleView:
 		return m.viewArticle()
+	case wikiModeAddOptions:
+		return m.viewAddOptions()
 	default:
 		return m.viewList()
 	}
@@ -325,9 +379,45 @@ func (m wikiListModel) viewList() string {
 			cursor = styleAccent.Render("▸ ")
 			nameStyle = styleSelected
 		}
-		lines = append(lines,
-			fmt.Sprintf("%s%s %s", cursor, statusStyle.Render(status), nameStyle.Render(page.Name)),
-		)
+		row := fmt.Sprintf("%s%s %s", cursor, statusStyle.Render(status), nameStyle.Render(page.Name))
+		if page.Depth > 0 {
+			// lipgloss.Width measures visible columns (ignoring ANSI escapes
+			// in the styled prefix), so a single space here always renders
+			// as one column regardless of styling above.
+			gap := 1
+			if lipgloss.Width(row) > 0 {
+				row += strings.Repeat(" ", gap)
+			}
+			row += styleDim.Render(fmt.Sprintf("+d=%d", page.Depth))
+		}
+		lines = append(lines, row)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// viewAddOptions prompts for the depth value before persisting the article
+// to the manifest. The article view is held behind it; pressing esc returns
+// without saving.
+func (m wikiListModel) viewAddOptions() string {
+	lines := []string{
+		styleTitle.Render("✦ Add Wikipedia Page"),
+		"",
+		styleFieldLabel.Render("  Title") + "   " + styleAccent.Render(m.articleTitle),
+		styleFieldLabel.Render("  URL") + "     " + styleDim.Render(m.articleURL),
+		"",
+		styleFieldLabel.Render("  Depth"),
+		"  " + m.depthInput.View(),
+	}
+
+	if v := strings.TrimSpace(m.depthInput.Value()); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			lines = append(lines, "", styleDim.Render(fmt.Sprintf("  depth=%d follows up to %d hops of related Wikipedia article links", n, n)))
+		}
+	}
+
+	if m.addErr != "" {
+		lines = append(lines, "", styleError.Render("  ✗ "+m.addErr))
 	}
 
 	return strings.Join(lines, "\n")

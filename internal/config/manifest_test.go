@@ -21,7 +21,8 @@ func sampleManifest(storageBase string) *Manifest {
 			{URL: "ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG", Name: "example", Enabled: true},
 		},
 		WikiPages: []WikiPage{
-			{URL: "https://en.wikipedia.org/wiki/Go_(programming_language)", Name: "Go", Enabled: true},
+			{URL: "https://en.wikipedia.org/wiki/Go_(programming_language)", Name: "Go", Enabled: true, Depth: 1},
+			{URL: "https://en.wikipedia.org/wiki/SQLite", Name: "SQLite", Enabled: false},
 		},
 		Feeds: []Feed{
 			{URL: "https://example.com/feed.xml", Name: "Example", Type: "rss", Enabled: true},
@@ -240,6 +241,35 @@ func TestAddRepoMissingManifest(t *testing.T) {
 	err := AddRepo(path, Repo{URL: "https://github.com/foo/bar", Enabled: true})
 	if err == nil {
 		t.Fatalf("AddRepo against missing manifest succeeded, want error")
+	}
+}
+
+// TestLoadManifestClampsWikiDepth checks that LoadManifest clamps out-of-range
+// WikiPage.Depth values to [0, MaxWikiDepth] so callers can rely on the bound.
+func TestLoadManifestClampsWikiDepth(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "packrat.toml")
+
+	orig := &Manifest{
+		Settings: Settings{StorageBase: filepath.Join(dir, "data")},
+		WikiPages: []WikiPage{
+			{URL: "https://en.wikipedia.org/wiki/A", Name: "A", Enabled: true, Depth: -5},
+			{URL: "https://en.wikipedia.org/wiki/B", Name: "B", Enabled: true, Depth: 99},
+			{URL: "https://en.wikipedia.org/wiki/C", Name: "C", Enabled: true, Depth: 2},
+		},
+	}
+	if err := WriteManifest(path, orig); err != nil {
+		t.Fatalf("WriteManifest: %v", err)
+	}
+	loaded, err := LoadManifest(path)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	wantDepths := []int{0, MaxWikiDepth, 2}
+	for i, want := range wantDepths {
+		if loaded.WikiPages[i].Depth != want {
+			t.Errorf("WikiPages[%d].Depth: got %d, want %d", i, loaded.WikiPages[i].Depth, want)
+		}
 	}
 }
 
