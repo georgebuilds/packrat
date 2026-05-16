@@ -88,7 +88,49 @@ var (
 
 	hfSizeBarTrack = lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorBorder))
+
+	// menuCardBorderDim is the border color for an unselected menu card.
+	// Adaptive so dim grey reads well against both light and dark terminals.
+	menuCardBorderDim = lipgloss.AdaptiveColor{Light: colorBorder, Dark: colorBorder}
+
+	// menuCardBorderSelected uses the accent (amber) on both themes — this is
+	// the same accent used for ▸ cursors and the OSM panel's border.
+	menuCardBorderSelected = lipgloss.AdaptiveColor{Light: colorAmber, Dark: colorAmber}
+
+	// menuCardLabelSelected is brighter (and bold) for the selected card so
+	// the card's label pops alongside the accent border.
+	menuCardLabelSelected = lipgloss.NewStyle().
+				Foreground(lipgloss.AdaptiveColor{Light: colorAmber, Dark: colorAmber}).
+				Bold(true)
+
+	menuCardLabelNormal = lipgloss.NewStyle().
+				Foreground(lipgloss.AdaptiveColor{Light: colorWhite, Dark: colorWhite}).
+				Bold(true)
+
+	menuCardSubtitle = lipgloss.NewStyle().
+				Foreground(lipgloss.AdaptiveColor{Light: colorMuted, Dark: colorMuted})
+
+	menuCardEmoji = lipgloss.NewStyle().Bold(true)
 )
+
+// menuCardStyle returns the lipgloss style for one main-menu card.
+// selected drives border + label color; height fixes card vertical size
+// so all cards in a row align.
+func menuCardStyle(selected bool, width, height int) lipgloss.Style {
+	border := menuCardBorderDim
+	if selected {
+		border = menuCardBorderSelected
+	}
+	st := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(border).
+		Padding(1, 2).
+		Width(width)
+	if height > 0 {
+		st = st.Height(height)
+	}
+	return st
+}
 
 // divider returns a horizontal rule scaled to w characters.
 func divider(w int) string {

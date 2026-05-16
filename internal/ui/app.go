@@ -602,11 +602,11 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/":
 		return m.openSearch(stateMenu)
-	case "up", "k":
+	case "up", "k", "left", "h":
 		if m.menuIdx > 0 {
 			m.menuIdx--
 		}
-	case "down", "j":
+	case "down", "j", "right", "l":
 		if m.menuIdx < menuItemCount-1 {
 			m.menuIdx++
 		}
@@ -1157,69 +1157,166 @@ func (m model) viewScheduleSetup() string {
 
 // --- Main Menu ---
 
+// menuCardW / menuCardH are the per-card dimensions (lipgloss content size,
+// excluding border). 24×7 fits a chunky emoji, label, and "{n} {noun}" line
+// with breathing whitespace top + bottom.
+const (
+	menuCardW = 24
+	menuCardH = 7
+)
+
 func (m model) viewMenu() string {
-	totalRepos, syncedRepos := m.menuCounts()
+	totalRepos, _ := m.menuCounts()
 
 	type menuItem struct {
-		emoji  string
-		label  string
-		detail string
+		emoji    string
+		label    string
+		subtitle string
 	}
-	items := []menuItem{
-		{emojiRepos, "Repositories", fmt.Sprintf("%d repos, %d synced", totalRepos, syncedRepos)},
-		{emojiHF, "HF Models", m.countHF()},
-		{emojiMaps, "Maps", m.countOSM()},
-		{emojiWiki, "Wiki Pages", m.countWiki()},
-		{emojiRSS, "RSS Feeds", m.countRSS()},
-		{emojiSettings, "Settings", ""},
+	sourceItems := []menuItem{
+		{emojiRepos, "Repositories", cardSubtitle(totalRepos, "mirrored")},
+		{emojiHF, "HF Models", cardSubtitle(m.countModels(), "models")},
+		{emojiMaps, "Maps", cardSubtitle(m.countRegions(), "regions")},
+		{emojiWiki, "Wiki Pages", cardSubtitle(m.countArticles(), "articles")},
+		{emojiRSS, "RSS Feeds", cardSubtitle(m.countFeeds(), "feeds")},
 	}
 
-	lines := []string{
+	cw := m.contentW()
+
+	// Render each source as a card.
+	cards := make([]string, len(sourceItems))
+	for i, item := range sourceItems {
+		cards[i] = renderMenuCard(item.emoji, item.label, item.subtitle, i == m.menuIdx)
+	}
+
+	grid := layoutMenuGrid(cards, cw)
+
+	// Settings card spans the grid width (or the available content width,
+	// whichever is smaller) and uses a lower-profile padding.
+	settingsCard := renderSettingsCard(cw, m.menuIdx == menuItemSettings)
+
+	rule := styleDim.Render(strings.Repeat("─", cw))
+
+	parts := []string{
 		styleTitle.Render("✦ " + emojiPackrat + " PACKRAT"),
 		"",
-		divider(m.contentW()),
+		grid,
 		"",
-	}
-
-	for i, item := range items {
-		// Render the visual separator above Settings (the last item).
-		// Purely decorative: not selectable, not indexed.
-		if i == menuItemSettings {
-			lines = append(lines, "   "+styleDim.Render(strings.Repeat("─", m.contentW()-3)))
-		}
-
-		labelStyled := styleSelected.Render(item.label)
-		if i != m.menuIdx {
-			labelStyled = styleNormal.Render(item.label)
-		}
-		detailStyled := styleAccent.Render(item.detail)
-		if i != m.menuIdx {
-			detailStyled = styleDim.Render(item.detail)
-		}
-
-		// emoji + space prefix; lipgloss.Width handles the wide-char math
-		left := item.emoji + " " + labelStyled
-		pad := m.contentW() - lipgloss.Width(left) - lipgloss.Width(detailStyled) - 5
-		if pad < 1 {
-			pad = 1
-		}
-		if i == m.menuIdx {
-			line := styleAccent.Render(" ▸ ") + left + strings.Repeat(" ", pad) + detailStyled
-			lines = append(lines, line)
-		} else {
-			line := "   " + left + strings.Repeat(" ", pad) + detailStyled
-			lines = append(lines, line)
-		}
+		rule,
+		"",
+		settingsCard,
 	}
 
 	if m.menuMessage != "" {
-		lines = append(lines, "", styleSuccess.Render("  ✓ "+m.menuMessage))
+		parts = append(parts, "", styleSuccess.Render("  ✓ "+m.menuMessage))
 	}
 	if m.errMsg != "" {
-		lines = append(lines, "", styleError.Render("  ✗ "+m.errMsg))
+		parts = append(parts, "", styleError.Render("  ✗ "+m.errMsg))
 	}
 
-	return m.layout(strings.Join(lines, "\n"), "enter open", "/ search", "S sync all", "m map", "↑↓ navigate", "q quit")
+	body := strings.Join(parts, "\n")
+	return m.layout(body, "↑↓←→ navigate", "enter open", "/ search", "S sync", "q quit")
+}
+
+// cardSubtitle formats "{n} {noun}" for a card's secondary line.
+func cardSubtitle(n int, noun string) string {
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+// renderMenuCard renders one source card with emoji, label, and subtitle.
+// Width and height are fixed (menuCardW × menuCardH) so cards in a row align.
+func renderMenuCard(emoji, label, subtitle string, selected bool) string {
+	labelStyle := menuCardLabelNormal
+	if selected {
+		labelStyle = menuCardLabelSelected
+	}
+	body := lipgloss.JoinVertical(
+		lipgloss.Left,
+		"",
+		menuCardEmoji.Render(emoji),
+		"",
+		labelStyle.Render(truncRunes(label, menuCardW-2)),
+		menuCardSubtitle.Render(truncRunes(subtitle, menuCardW-2)),
+	)
+	return menuCardStyle(selected, menuCardW, menuCardH).Render(body)
+}
+
+// renderSettingsCard renders the lower-profile settings card spanning the
+// available content width. emoji + label sit inline.
+func renderSettingsCard(cw int, selected bool) string {
+	// The card's outer width (border included) shouldn't exceed cw. lipgloss
+	// Width sets content width, with a 2-cell border overhead — subtract it.
+	w := cw - 2
+	if w < menuCardW {
+		w = menuCardW
+	}
+	labelStyle := menuCardLabelNormal
+	if selected {
+		labelStyle = menuCardLabelSelected
+	}
+	body := menuCardEmoji.Render(emojiSettings) + "  " + labelStyle.Render("Settings")
+	border := menuCardBorderDim
+	if selected {
+		border = menuCardBorderSelected
+	}
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(border).
+		Padding(0, 2).
+		Width(w).
+		Render(body)
+}
+
+// layoutMenuGrid arranges the source cards into a responsive grid. Breakpoints
+// are computed from each card's outer width (content width + 2-cell border).
+// A 1-cell horizontal gap is reserved between cards in a row.
+func layoutMenuGrid(cards []string, cw int) string {
+	const gap = 2 // horizontal gap between cards (cells)
+	cardOuter := menuCardW + 2
+
+	fitsRow := func(n int) bool {
+		// n cards + (n-1) gap cells must fit in cw.
+		return cw >= n*cardOuter+(n-1)*gap
+	}
+
+	gapStr := strings.Repeat(" ", gap)
+	joinRow := func(row []string) string {
+		out := make([]string, 0, 2*len(row)-1)
+		for i, c := range row {
+			if i > 0 {
+				out = append(out, gapStr)
+			}
+			out = append(out, c)
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Top, out...)
+	}
+
+	var rows []string
+	switch {
+	case fitsRow(5):
+		rows = []string{joinRow(cards)}
+	case fitsRow(3):
+		rows = []string{joinRow(cards[:3]), joinRow(cards[3:])}
+	case fitsRow(2):
+		rows = []string{
+			joinRow(cards[:2]),
+			joinRow(cards[2:4]),
+			joinRow(cards[4:]),
+		}
+	default:
+		rows = make([]string, len(cards))
+		copy(rows, cards)
+	}
+
+	// Insert a blank row between grid rows for breathing room.
+	out := make([]string, 0, 2*len(rows)-1)
+	for i, r := range rows {
+		if i > 0 {
+			out = append(out, "")
+		}
+		out = append(out, r)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, out...)
 }
 
 // menuCounts checks the filesystem to count synced repos.
@@ -1244,60 +1341,32 @@ func (m model) menuCounts() (totalRepos, syncedRepos int) {
 	return
 }
 
-func (m model) countWiki() string {
+func (m model) countArticles() int {
 	if m.manifest == nil {
-		return "0 pages, 0 enabled"
+		return 0
 	}
-	total := len(m.manifest.WikiPages)
-	enabled := 0
-	for _, p := range m.manifest.WikiPages {
-		if p.Enabled {
-			enabled++
-		}
-	}
-	return fmt.Sprintf("%d pages, %d enabled", total, enabled)
+	return len(m.manifest.WikiPages)
 }
 
-func (m model) countRSS() string {
+func (m model) countFeeds() int {
 	if m.manifest == nil {
-		return "0 feeds, 0 enabled"
+		return 0
 	}
-	total := len(m.manifest.Feeds)
-	enabled := 0
-	for _, f := range m.manifest.Feeds {
-		if f.Enabled {
-			enabled++
-		}
-	}
-	return fmt.Sprintf("%d feeds, %d enabled", total, enabled)
+	return len(m.manifest.Feeds)
 }
 
-func (m model) countOSM() string {
+func (m model) countRegions() int {
 	if m.manifest == nil {
-		return "0 regions, 0 enabled"
+		return 0
 	}
-	total := len(m.manifest.OSMRegions)
-	enabled := 0
-	for _, r := range m.manifest.OSMRegions {
-		if r.Enabled {
-			enabled++
-		}
-	}
-	return fmt.Sprintf("%d regions, %d enabled", total, enabled)
+	return len(m.manifest.OSMRegions)
 }
 
-func (m model) countHF() string {
+func (m model) countModels() int {
 	if m.manifest == nil {
-		return "0 models, 0 enabled"
+		return 0
 	}
-	total := len(m.manifest.HFModels)
-	enabled := 0
-	for _, h := range m.manifest.HFModels {
-		if h.Enabled {
-			enabled++
-		}
-	}
-	return fmt.Sprintf("%d models, %d enabled", total, enabled)
+	return len(m.manifest.HFModels)
 }
 
 // --- Repo List ---
