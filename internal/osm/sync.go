@@ -1,6 +1,7 @@
 package osm
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -53,6 +54,18 @@ func syncRegion(storageBase string, osmRegion config.OSMRegion) DownloadResult {
 			return DownloadResult{Region: region, Action: "skipped", Error: err}
 		}
 		region.URL = resolved.URL
+	}
+
+	// TODO(osm): support custom bbox regions via Geofabrik bbox-containment
+	// lookup or Overpass API export. Until then, the OSM map selector
+	// produces Source="custom" rows with no URL, which would crash the
+	// downloader with an empty-scheme error — surface a clean skip instead.
+	if region.URL == "" {
+		return DownloadResult{
+			Region: region,
+			Action: "skipped",
+			Error:  fmt.Errorf("custom bbox region %q has no download URL — pick a Geofabrik region (Overpass support not yet implemented)", region.Name),
+		}
 	}
 
 	result, err := Download(region, regionDir, db)
