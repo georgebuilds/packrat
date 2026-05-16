@@ -90,7 +90,9 @@ a deliberate decision (see Open issues).
 Defined in `internal/config/manifest.go`. A working example with every
 section populated is in `testdata/packrat.toml.example`. Top-level
 sections: `settings`, `[[repos]]`, `[[snapshots]]`, `[[wiki_pages]]`,
-`[[feeds]]`, `[[osm_regions]]`.
+`[[feeds]]`, `[[osm_regions]]`, `[[hf_models]]` (HuggingFace model repos
+mirrored as `{base}/mirrors/huggingface.co/{owner}/{name}.git` via the same
+`internal/git` pipeline with `LFS=true`).
 
 Key fields and current behaviour:
 

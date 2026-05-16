@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/georgebuilds/packrat/internal/git"
+	"github.com/georgebuilds/packrat/internal/hf"
 	"github.com/georgebuilds/packrat/internal/ipfs"
 	"github.com/georgebuilds/packrat/internal/osm"
 	"github.com/georgebuilds/packrat/internal/rss"
@@ -25,11 +26,13 @@ type syncCompleteMsg struct {
 	wikiResults []wiki.SyncResult
 	rssResults  []rss.SyncResult
 	osmResults  []osm.DownloadResult
+	hfResults   []hf.SyncResult
 	gitErr      error
 	ipfsErr     error
 	wikiErr     error
 	rssErr      error
 	osmErr      error
+	hfErr       error
 }
 
 // startSync returns a Cmd that runs all sync operations and delivers a
@@ -42,17 +45,20 @@ func startSync(manifestPath string) tea.Cmd {
 		wikiResults, wikiErr := wiki.Sync(manifestPath)
 		rssResults, rssErr := rss.Sync(manifestPath)
 		osmResults, osmErr := osm.Sync(manifestPath)
+		hfResults, hfErr := hf.SyncWithOpts(manifestPath, git.SyncOpts{})
 		return syncCompleteMsg{
 			gitSummary:  gitSum,
 			ipfsResults: ipfsResults,
 			wikiResults: wikiResults,
 			rssResults:  rssResults,
 			osmResults:  osmResults,
+			hfResults:   hfResults,
 			gitErr:      gitErr,
 			ipfsErr:     ipfsErr,
 			wikiErr:     wikiErr,
 			rssErr:      rssErr,
 			osmErr:      osmErr,
+			hfErr:       hfErr,
 		}
 	}
 }
@@ -385,6 +391,55 @@ func osmRows(rs []osm.DownloadResult) []syncRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func hfRows(rs []hf.SyncResult) []syncRow {
+	if len(rs) == 0 {
+		return nil
+	}
+	rows := make([]syncRow, 0, len(rs))
+	for _, r := range rs {
+		row := syncRow{
+			Name:   r.Model.DisplayName(),
+			Output: r.Output,
+		}
+		switch {
+		case r.Error != nil:
+			row.Action = "error"
+			row.Detail = r.Error.Error()
+		case r.Action == "cloned":
+			row.Action = "ok"
+			row.Detail = fmt.Sprintf("cloned   %v", r.Duration.Round(1e6))
+		case r.Action == "fetched":
+			row.Action = "ok"
+			row.Detail = fmt.Sprintf("fetched  %v", r.Duration.Round(1e6))
+		default:
+			row.Action = "skipped"
+			row.Detail = "skipped"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func hfFooter(rs []hf.SyncResult) string {
+	if len(rs) == 0 {
+		return ""
+	}
+	var cl, fe, sk, er int
+	for _, r := range rs {
+		switch {
+		case r.Error != nil:
+			er++
+		case r.Action == "cloned":
+			cl++
+		case r.Action == "fetched":
+			fe++
+		default:
+			sk++
+		}
+	}
+	return fmt.Sprintf("%d cloned, %d fetched, %d skipped, %d errors", cl, fe, sk, er)
 }
 
 func osmFooter(rs []osm.DownloadResult) string {

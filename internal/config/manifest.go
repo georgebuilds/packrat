@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -41,6 +42,22 @@ type OSMRegion struct {
 	Enabled bool    `toml:"enabled"`
 }
 
+// HFModel is a HuggingFace Hub model repository mirrored via git+LFS. The
+// canonical clone URL is https://huggingface.co/{owner}/{name}; it is fetched
+// through the same internal/git infrastructure as a regular Repo with LFS=true.
+type HFModel struct {
+	Owner    string `toml:"owner"`              // e.g. "meta-llama"
+	Name     string `toml:"name"`               // e.g. "Llama-3.2-1B"
+	Revision string `toml:"revision,omitempty"` // git ref; default "main"
+	Enabled  bool   `toml:"enabled"`
+}
+
+// URL returns the canonical clone URL: https://huggingface.co/{owner}/{name}.
+func (m HFModel) URL() string { return "https://huggingface.co/" + m.Owner + "/" + m.Name }
+
+// DisplayName returns "{owner}/{name}" for menus and logs.
+func (m HFModel) DisplayName() string { return m.Owner + "/" + m.Name }
+
 type Manifest struct {
 	Settings   Settings    `toml:"settings"`
 	Repos      []Repo      `toml:"repos"`
@@ -48,6 +65,7 @@ type Manifest struct {
 	WikiPages  []WikiPage  `toml:"wiki_pages"`
 	Feeds      []Feed      `toml:"feeds"`
 	OSMRegions []OSMRegion `toml:"osm_regions"`
+	HFModels   []HFModel   `toml:"hf_models"`
 }
 
 type Settings struct {
@@ -174,5 +192,72 @@ func AddRepo(path string, repo Repo) error {
 		}
 		m.Repos = append(m.Repos, repo)
 		return WriteManifest(path, m)
+	})
+}
+
+// validateHFModel enforces the safe-segment constraints we lean on when
+// building filesystem paths and clone URLs: owner/name must be non-empty and
+// must not contain a slash, whitespace, or any path-traversal sentinel.
+func validateHFModel(m HFModel) error {
+	for _, f := range []struct {
+		field, value string
+	}{{"owner", m.Owner}, {"name", m.Name}} {
+		v := strings.TrimSpace(f.value)
+		if v == "" {
+			return fmt.Errorf("hf_model.%s is required", f.field)
+		}
+		if v != f.value {
+			return fmt.Errorf("hf_model.%s contains leading/trailing whitespace", f.field)
+		}
+		if strings.ContainsAny(v, " \t\n\r/\\") {
+			return fmt.Errorf("hf_model.%s %q contains a separator or whitespace", f.field, v)
+		}
+		if v == "." || v == ".." || strings.HasPrefix(v, ".") {
+			return fmt.Errorf("hf_model.%s %q is not a safe path segment", f.field, v)
+		}
+	}
+	return nil
+}
+
+// AddHFModel appends a HuggingFace model entry to the manifest at path.
+// Returns an error for missing manifest, invalid owner/name, or duplicates
+// (matched on owner/name).
+func AddHFModel(path string, m HFModel) error {
+	if err := validateHFModel(m); err != nil {
+		return err
+	}
+	return withManifestLock(path, func() error {
+		mf, err := LoadManifest(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("manifest not found at %s — run packrat to complete setup first", path)
+			}
+			return fmt.Errorf("loading manifest: %w", err)
+		}
+		for _, e := range mf.HFModels {
+			if e.Owner == m.Owner && e.Name == m.Name {
+				return fmt.Errorf("hf model %s is already in the manifest", m.DisplayName())
+			}
+		}
+		mf.HFModels = append(mf.HFModels, m)
+		return WriteManifest(path, mf)
+	})
+}
+
+// ToggleHFModel flips the Enabled flag on the matching {owner,name} entry and
+// rewrites the manifest. Returns os.ErrNotExist-equivalent if no match exists.
+func ToggleHFModel(path, owner, name string) error {
+	return withManifestLock(path, func() error {
+		mf, err := LoadManifest(path)
+		if err != nil {
+			return err
+		}
+		for i := range mf.HFModels {
+			if mf.HFModels[i].Owner == owner && mf.HFModels[i].Name == name {
+				mf.HFModels[i].Enabled = !mf.HFModels[i].Enabled
+				return WriteManifest(path, mf)
+			}
+		}
+		return fmt.Errorf("hf model %s/%s not found in manifest", owner, name)
 	})
 }

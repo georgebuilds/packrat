@@ -70,3 +70,13 @@ min_lng = -96.1
 max_lat = 36.3
 max_lng = -95.8
 enabled = false
+
+# HuggingFace model repositories — mirrored via git+LFS from
+# https://huggingface.co/{owner}/{name}. The TUI's "🤗 HF Models" flow
+# projects total download size before adding so you don't pull a 60 GB
+# weights file by accident.
+[[hf_models]]
+owner = "openai-community"
+name = "gpt2"
+enabled = true
+# revision = "main"  # optional git ref; defaults to "main"

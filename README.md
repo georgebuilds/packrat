@@ -1,8 +1,8 @@
 # Packrat
 
 A TUI-driven archival tool for maintaining local mirrors of Git repositories,
-IPFS snapshots, OpenStreetMap regions, Wikipedia pages, and RSS/Atom feeds —
-all driven by a single TOML manifest.
+IPFS snapshots, OpenStreetMap regions, Wikipedia pages, RSS/Atom feeds, and
+HuggingFace model repositories — all driven by a single TOML manifest.
 
 Use it to keep a personal, offline-recoverable copy of the upstream content
 you depend on (source code, datasets, reference pages, news), on local disk
@@ -50,6 +50,7 @@ Everything archived lives under `settings.storage_base` from the manifest:
 | Source       | On-disk layout                                      |
 | ------------ | --------------------------------------------------- |
 | Git mirror   | `{base}/mirrors/{host}/{org}/{repo}.git` (bare)     |
+| HF model     | `{base}/mirrors/huggingface.co/{owner}/{name}.git` (bare, LFS) |
 | IPFS snap    | `{base}/snapshots/{cid}/{content,metadata.json}`    |
 | OSM region   | `{base}/osm/{slug}/{slug}.osm.pbf` + `region.db`    |
 | Wikipedia    | `{base}/wikipedia/{slug}/content/*.html` + `archive.db` |

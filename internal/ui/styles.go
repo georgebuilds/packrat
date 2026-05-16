@@ -68,6 +68,26 @@ var (
 	styleStepNum = lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorAmber)).
 			Bold(true)
+
+	// HF confirmation-panel styles. The panel is a centred rounded-border box
+	// (matching the OSM map's selection panel and the global search overlay)
+	// with an inset title row, key/value body, and a colour-coded size bar.
+	hfPanelStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.AdaptiveColor{Light: colorBorder, Dark: colorAmber}).
+			Padding(1, 3)
+
+	hfSizeBarGreen = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen))
+
+	hfSizeBarYellow = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorAmber))
+
+	hfSizeBarRed = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorError))
+
+	hfSizeBarTrack = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorBorder))
 )
 
 // divider returns a horizontal rule scaled to w characters.

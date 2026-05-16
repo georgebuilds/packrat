@@ -31,6 +31,10 @@ func sampleManifest(storageBase string) *Manifest {
 			{Name: "berlin", Source: "geofabrik", Enabled: true},
 			{Name: "custom-bbox", Source: "custom", MinLat: 1.5, MinLng: 2.5, MaxLat: 3.5, MaxLng: 4.5, Enabled: false},
 		},
+		HFModels: []HFModel{
+			{Owner: "openai-community", Name: "gpt2", Enabled: true},
+			{Owner: "meta-llama", Name: "Llama-3.2-1B", Revision: "main", Enabled: false},
+		},
 	}
 }
 
@@ -102,6 +106,65 @@ func TestManifestRoundTrip(t *testing.T) {
 		if loaded.OSMRegions[i] != want {
 			t.Errorf("OSMRegions[%d]: got %+v, want %+v", i, loaded.OSMRegions[i], want)
 		}
+	}
+
+	if len(loaded.HFModels) != len(orig.HFModels) {
+		t.Fatalf("HFModels length: got %d, want %d", len(loaded.HFModels), len(orig.HFModels))
+	}
+	for i, want := range orig.HFModels {
+		if loaded.HFModels[i] != want {
+			t.Errorf("HFModels[%d]: got %+v, want %+v", i, loaded.HFModels[i], want)
+		}
+	}
+}
+
+// TestAddHFModel exercises the validation, duplicate guard, and toggle helper
+// for HuggingFace model manifest entries.
+func TestAddHFModel(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "packrat.toml")
+
+	base := &Manifest{Settings: Settings{StorageBase: filepath.Join(dir, "data")}}
+	if err := WriteManifest(path, base); err != nil {
+		t.Fatalf("seed WriteManifest: %v", err)
+	}
+
+	good := HFModel{Owner: "openai-community", Name: "gpt2", Enabled: true}
+	if err := AddHFModel(path, good); err != nil {
+		t.Fatalf("AddHFModel(good): %v", err)
+	}
+
+	if err := AddHFModel(path, good); err == nil {
+		t.Errorf("AddHFModel duplicate: want error, got nil")
+	}
+
+	bad := []HFModel{
+		{Owner: "", Name: "gpt2"},
+		{Owner: "owner", Name: ""},
+		{Owner: "../etc", Name: "passwd"},
+		{Owner: "good", Name: "with/slash"},
+		{Owner: "trailing ", Name: "ok"},
+		{Owner: ".hidden", Name: "x"},
+	}
+	for _, m := range bad {
+		if err := AddHFModel(path, m); err == nil {
+			t.Errorf("AddHFModel(%+v): want validation error, got nil", m)
+		}
+	}
+
+	if err := ToggleHFModel(path, "openai-community", "gpt2"); err != nil {
+		t.Fatalf("ToggleHFModel: %v", err)
+	}
+	loaded, err := LoadManifest(path)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	if len(loaded.HFModels) != 1 || loaded.HFModels[0].Enabled {
+		t.Errorf("ToggleHFModel did not flip enabled: %+v", loaded.HFModels)
+	}
+
+	if err := ToggleHFModel(path, "no", "such"); err == nil {
+		t.Errorf("ToggleHFModel(missing): want error, got nil")
 	}
 }
 

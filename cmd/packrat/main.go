@@ -9,6 +9,7 @@ import (
 	"github.com/georgebuilds/packrat/internal/cli"
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/git"
+	"github.com/georgebuilds/packrat/internal/hf"
 	"github.com/georgebuilds/packrat/internal/ipfs"
 	"github.com/georgebuilds/packrat/internal/osm"
 	"github.com/georgebuilds/packrat/internal/rss"
@@ -155,6 +156,22 @@ func runSync(args []string) {
 		printOSMResults(osmResults)
 	}
 
+	hfResults, err := hf.Sync(manifestPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hf sync error: %v\n", err)
+		exitCode = 1
+	} else {
+		for _, r := range hfResults {
+			if r.Error != nil {
+				exitCode = 1
+				break
+			}
+		}
+	}
+	if !*quiet && len(hfResults) > 0 {
+		printHFResults(hfResults)
+	}
+
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}
@@ -187,6 +204,33 @@ func printOSMResults(rs []osm.DownloadResult) {
 	fmt.Fprintf(os.Stdout, "%d downloaded (%s), %d up-to-date, %d skipped, %d failed\n",
 		counter.Get("downloaded"), cli.FormatBytes(totalBytes),
 		counter.Get("up-to-date"), counter.Get("skipped"), counter.Get("failed"))
+}
+
+// printHFResults surfaces a per-model summary in the same shape as the other
+// sources: cli.PrintHeader banner, per-row icon + display name + action, and
+// a closing counters line.
+func printHFResults(rs []hf.SyncResult) {
+	cli.PrintHeader(os.Stdout, "HF Models")
+	var counter cli.Counter
+	for _, r := range rs {
+		switch {
+		case r.Error != nil:
+			counter.Inc("failed")
+			fmt.Fprintf(os.Stdout, "  ✗ %s: %v\n", r.Model.DisplayName(), r.Error)
+		case r.Action == "cloned":
+			counter.Inc("cloned")
+			fmt.Fprintf(os.Stdout, "  ✓ %s: cloned (%s)\n", r.Model.DisplayName(), r.Duration.Round(1e6))
+		case r.Action == "fetched":
+			counter.Inc("fetched")
+			fmt.Fprintf(os.Stdout, "  ✓ %s: fetched (%s)\n", r.Model.DisplayName(), r.Duration.Round(1e6))
+		default:
+			counter.Inc("skipped")
+			fmt.Fprintf(os.Stdout, "  - %s: skipped\n", r.Model.DisplayName())
+		}
+	}
+	fmt.Fprintf(os.Stdout, "%d cloned, %d fetched, %d skipped, %d failed\n",
+		counter.Get("cloned"), counter.Get("fetched"),
+		counter.Get("skipped"), counter.Get("failed"))
 }
 
 func printUsage() {

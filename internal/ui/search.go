@@ -21,6 +21,7 @@ const (
 	searchKindWiki
 	searchKindRSS
 	searchKindOSM
+	searchKindHF
 )
 
 // SearchResult is one match surfaced by the global search overlay.
@@ -121,6 +122,14 @@ func buildCorpus(mf *config.Manifest) []SearchResult {
 			Kind:     searchKindOSM,
 			Name:     region.Name,
 			Subtitle: region.Source,
+			Index:    i,
+		})
+	}
+	for i, h := range mf.HFModels {
+		out = append(out, SearchResult{
+			Kind:     searchKindHF,
+			Name:     h.DisplayName(),
+			Subtitle: "huggingface.co/" + h.Owner + "/" + h.Name,
 			Index:    i,
 		})
 	}
@@ -244,6 +253,8 @@ func emojiForKind(k searchKind) string {
 		return emojiRSS
 	case searchKindOSM:
 		return emojiMaps
+	case searchKindHF:
+		return emojiHF
 	}
 	return " "
 }

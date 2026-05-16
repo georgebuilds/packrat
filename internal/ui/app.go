@@ -34,6 +34,7 @@ const (
 	stateAddRepo                // add-repo form
 	stateWikiList               // wikipedia pages list
 	stateRSSList                // rss feeds list
+	stateHFList                 // huggingface model list + add flow
 	stateSync                   // sync in-progress / results
 	stateOSMMap                 // interactive OSM region selector
 	stateSettings               // settings screen
@@ -52,11 +53,12 @@ const (
 // a horizontal rule (rendered in viewMenu, not represented in this enum).
 const (
 	menuItemRepos    = 0
-	menuItemWiki     = 1
-	menuItemRSS      = 2
-	menuItemOSM      = 3
-	menuItemSettings = 4
-	menuItemCount    = 5
+	menuItemHF       = 1
+	menuItemMaps     = 2
+	menuItemWiki     = 3
+	menuItemRSS      = 4
+	menuItemSettings = 5
+	menuItemCount    = 6
 )
 
 // Source-type emojis. Centralised so the menu, sync screen, and global
@@ -69,6 +71,7 @@ const (
 	emojiSettings = "⚙️"
 	emojiIPFS     = "🌐"
 	emojiPackrat  = "🐀"
+	emojiHF       = "🤗"
 )
 
 // ---------------------------------------------------------------------------
@@ -161,6 +164,9 @@ type model struct {
 
 	// rss list
 	rssList rssListModel
+
+	// huggingface model list + add flow
+	hfList hfListModel
 
 	// sync
 	syncDone   bool
@@ -319,6 +325,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state == stateWikiList {
 			m.wikiList, _ = m.wikiList.Update(sz)
 		}
+		if m.state == stateHFList {
+			m.hfList, _ = m.hfList.Update(sz)
+		}
 		return m, nil
 	}
 
@@ -408,6 +417,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateWikiList(msg)
 	case stateRSSList:
 		return m.updateRSSList(msg)
+	case stateHFList:
+		return m.updateHFList(msg)
 	case stateSync:
 		return m.updateSync(msg)
 	case stateOSMMap:
@@ -471,6 +482,12 @@ func (m model) routeSearchResult(r SearchResult) (tea.Model, tea.Cmd) {
 		// transient menu message.
 		m.state = stateMenu
 		m.menuMessage = "OSM region: " + r.Name
+	case searchKindHF:
+		m.hfList = newHFListModel(m.manifestPath)
+		m.hfList.width = m.width
+		m.hfList.height = m.height
+		m.hfList.cursor = r.Index
+		m.state = stateHFList
 	default:
 		m.state = m.searchReturn
 	}
@@ -598,12 +615,14 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "r", "1":
 		return m.activateMenu(menuItemRepos)
 	case "2":
-		return m.activateMenu(menuItemWiki)
+		return m.activateMenu(menuItemHF)
 	case "3":
-		return m.activateMenu(menuItemRSS)
+		return m.activateMenu(menuItemMaps)
 	case "4":
-		return m.activateMenu(menuItemOSM)
-	case "s", "5":
+		return m.activateMenu(menuItemWiki)
+	case "5":
+		return m.activateMenu(menuItemRSS)
+	case "s", "6":
 		// 's' opens Settings as a hotkey alias; the sync hotkey ('s' on
 		// other screens) lives outside the main menu — pressing 's' here
 		// routes to Settings to keep menu hotkeys consistent with the
@@ -631,13 +650,19 @@ func (m model) activateMenu(idx int) (tea.Model, tea.Cmd) {
 	switch idx {
 	case menuItemRepos:
 		m.state = stateRepoList
+	case menuItemHF:
+		m.hfList = newHFListModel(m.manifestPath)
+		m.hfList.width = m.width
+		m.hfList.height = m.height
+		m.state = stateHFList
+		return m, m.hfList.Init()
 	case menuItemWiki:
 		m.wikiList = newWikiListModel(m.manifestPath)
 		m.state = stateWikiList
 	case menuItemRSS:
 		m.rssList = newRSSListModel(m.manifestPath)
 		m.state = stateRSSList
-	case menuItemOSM:
+	case menuItemMaps:
 		m.osmMap = NewOSMMapModel(36.1540, -95.9928, 12).WithDimensions(m.width, m.height)
 		m.state = stateOSMMap
 		return m, m.osmMap.Init()
@@ -798,6 +823,39 @@ func (m model) updateWikiList(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// updateHFList delegates to hfListModel for the HF Models flow. The host
+// model intercepts global hotkeys ('/' for search, 'q' for quit, 's' for
+// sync) only while the nested model is in its non-input mode so they don't
+// hijack the textinput in the add-flow.
+func (m model) updateHFList(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok && m.hfList.mode == hfModeList {
+		switch key.String() {
+		case "q":
+			return m, tea.Quit
+		case "/":
+			return m.openSearch(stateHFList)
+		case "s":
+			if m.manifestPath != "" {
+				m.syncDone = false
+				m.state = stateSync
+				return m, tea.Batch(startSync(m.manifestPath), m.spinner.Tick)
+			}
+		}
+	}
+	var cmd tea.Cmd
+	m.hfList, cmd = m.hfList.Update(msg)
+	if m.hfList.back {
+		m.hfList.back = false
+		m.state = stateMenu
+		// Refresh manifest snapshot so the menu count reflects the add.
+		if mf, err := config.LoadManifest(m.manifestPath); err == nil {
+			m.manifest = mf
+		}
+		return m, nil
+	}
+	return m, cmd
+}
+
 func (m model) updateRSSList(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
@@ -924,6 +982,8 @@ func (m model) View() string {
 		return m.layout(m.wikiList.View(), m.wikiList.hints()...)
 	case stateRSSList:
 		return m.layout(m.rssList.View(), "s sync", "esc back", "q quit")
+	case stateHFList:
+		return m.layout(m.hfList.View(), m.hfList.hints()...)
 	case stateSync:
 		return m.viewSync()
 	case stateOSMMap:
@@ -1107,9 +1167,10 @@ func (m model) viewMenu() string {
 	}
 	items := []menuItem{
 		{emojiRepos, "Repositories", fmt.Sprintf("%d repos, %d synced", totalRepos, syncedRepos)},
+		{emojiHF, "HF Models", m.countHF()},
+		{emojiMaps, "Maps", m.countOSM()},
 		{emojiWiki, "Wiki Pages", m.countWiki()},
 		{emojiRSS, "RSS Feeds", m.countRSS()},
-		{emojiMaps, "Maps", m.countOSM()},
 		{emojiSettings, "Settings", ""},
 	}
 
@@ -1223,6 +1284,20 @@ func (m model) countOSM() string {
 		}
 	}
 	return fmt.Sprintf("%d regions, %d enabled", total, enabled)
+}
+
+func (m model) countHF() string {
+	if m.manifest == nil {
+		return "0 models, 0 enabled"
+	}
+	total := len(m.manifest.HFModels)
+	enabled := 0
+	for _, h := range m.manifest.HFModels {
+		if h.Enabled {
+			enabled++
+		}
+	}
+	return fmt.Sprintf("%d models, %d enabled", total, enabled)
 }
 
 // --- Repo List ---
@@ -1364,6 +1439,11 @@ func (m model) viewSync() string {
 	lines = append(lines, renderSyncSection("Maps", emojiMaps,
 		osmRows(m.syncResult.osmResults), m.syncResult.osmErr, cw,
 		"No maps configured.", osmFooter(m.syncResult.osmResults))...)
+	lines = append(lines, "")
+
+	lines = append(lines, renderSyncSection("HF Models", emojiHF,
+		hfRows(m.syncResult.hfResults), m.syncResult.hfErr, cw,
+		"No HF models configured.", hfFooter(m.syncResult.hfResults))...)
 	lines = append(lines, "")
 
 	return m.layout(strings.Join(lines, "\n"), "enter/esc back", "q quit")
