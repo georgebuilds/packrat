@@ -63,7 +63,7 @@ const (
 // search agree on which icon goes with which source type.
 const (
 	emojiRepos    = "📦"
-	emojiMaps     = "🗺"
+	emojiMaps     = "🗺️"
 	emojiWiki     = "📖"
 	emojiRSS      = "📡"
 	emojiSettings = "⚙️"
