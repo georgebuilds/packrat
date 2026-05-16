@@ -30,6 +30,34 @@ var httpClient = &http.Client{
 	Timeout: 2 * time.Minute,
 }
 
+// userAgent identifies packrat to upstream servers. Wikipedia (and other
+// MediaWiki sites) reject Go's default "Go-http-client/1.1" UA with a 403
+// HTML page, which breaks HTML snapshotting. Kept verbatim in sync with
+// internal/wiki/search.go's constant.
+const userAgent = "packrat/0.1 (+https://github.com/georgebuilds/packrat)"
+
+// fetchHTML issues a GET with packrat's User-Agent and an explicit
+// Accept: text/html header, then enforces a 2xx response. The body is
+// the caller's responsibility to close.
+func fetchHTML(url string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
+	}
+	return resp, nil
+}
+
 // SnapshotMetadata describes a single fetched snapshot.
 type SnapshotMetadata struct {
 	URL         string
@@ -70,15 +98,11 @@ func InitDB(dbPath string) (*sql.DB, error) {
 // records metadata in db. The write is atomic (temp file → rename); if the
 // DB insert fails after rename, the renamed file is removed to avoid orphans.
 func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
-	resp, err := httpClient.Get(url)
+	resp, err := fetchHTML(url)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
-	}
 
 	hash := sha256.New()
 	tee := io.TeeReader(resp.Body, hash)
@@ -153,15 +177,11 @@ func HasChanged(url string, db *sql.DB) (bool, error) {
 		return false, err
 	}
 
-	resp, err := httpClient.Get(url)
+	resp, err := fetchHTML(url)
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
-	}
 
 	h := sha256.New()
 	if _, err := io.Copy(h, resp.Body); err != nil {
