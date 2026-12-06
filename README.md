@@ -1,5 +1,7 @@
 # Packrat
 
+[![codecov](https://codecov.io/gh/georgebuilds/packrat/graph/badge.svg?branch=main)](https://codecov.io/gh/georgebuilds/packrat)
+
 A TUI-driven archival tool for maintaining local mirrors of Git repositories,
 IPFS snapshots, OpenStreetMap regions, Wikipedia pages, RSS/Atom feeds, and
 HuggingFace model repositories — all driven by a single TOML manifest.
