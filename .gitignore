@@ -1,5 +1,7 @@
 # Binaries
 /packrat
+/packrat-*
+/dist/
 *.exe
 *.dll
 *.so
@@ -7,10 +9,12 @@
 
 # Test coverage
 *.out
+coverage.txt
 coverage.html
 
-# Local runtime
+# Local runtime & tooling
 .packrat/
+orca.yaml
 
 # Editor
 .vscode/

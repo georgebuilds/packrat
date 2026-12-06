@@ -1,0 +1,23 @@
+coverage:
+  status:
+    project:
+      default: off
+    patch:
+      default: off
+
+comment: false
+
+ignore:
+  # Top-level CLI verb dispatch and interactive TUI entry point. main(),
+  # runAdd, and runSync wire flags/stdout/os.Exit or launch ui.Run();
+  # underlying logic lives in internal/*.
+  - "cmd/packrat/main.go"
+  # Unreleased single-source dev/debugging CLI runners. Each main() only
+  # loads the manifest, invokes the corresponding internal/*/Sync, prints a
+  # summary, and calls os.Exit on error.
+  - "cmd/packrat-deps/main.go"
+  - "cmd/packrat-ipfs/main.go"
+  - "cmd/packrat-osm/main.go"
+  - "cmd/packrat-rss/main.go"
+  - "cmd/packrat-sync/main.go"
+  - "cmd/packrat-wiki/main.go"

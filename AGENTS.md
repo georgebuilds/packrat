@@ -217,6 +217,22 @@ The release pipeline is GitHub Actions; `.goreleaser.yaml` is the source
 of truth. `scripts/setup-homebrew-tap-secret.sh` is for one-time PAT
 configuration of the homebrew tap.
 
+## Worktree lifecycle
+
+For git worktrees, use the idempotent `Makefile` targets backed by
+`scripts/tree-bootstrap.sh` and `scripts/tree-teardown.sh`:
+
+```bash
+make tree-bootstrap   # ensure shared GOMODCACHE/GOCACHE and run `go mod download`
+make tree-teardown    # remove worktree-local binaries, coverage files, and dist/
+```
+
+`tree-bootstrap` reuses the shared `GOMODCACHE` and `GOCACHE` directories
+across sibling worktrees (and exits cleanly with a warning if `go` is not
+installed on the host). `tree-teardown` removes worktree-local artifacts
+(`packrat`, `packrat-*`, `coverage.txt`, `coverage.html`, `*.out`, `dist/`)
+without touching shared Go caches.
+
 ---
 
 ## Open issues / known sharp edges
