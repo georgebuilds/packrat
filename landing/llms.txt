@@ -1,0 +1,82 @@
+# packrat
+
+> A TOML-driven Go TUI and CLI for maintaining local, offline-recoverable archival mirrors of Git repositories, IPFS snapshots, OpenStreetMap regions, Wikipedia pages, RSS/Atom feeds, and HuggingFace model repositories.
+
+packrat reconciles a local disk or NAS storage tree against a single declarative manifest at `~/.packrat/packrat.toml`. It ships with a Bubble Tea interactive terminal UI for managing sources and scheduling syncs, alongside non-interactive CLI commands suited for cron and Windows Task Scheduler. Built in pure Go (`CGO_ENABLED=0`) with pure-Go SQLite (`modernc.org/sqlite`) and no background daemon.
+
+## Key resources
+
+- [Landing page](https://georgebuilds.github.io/packrat/): Overview, install commands, manifest schema, and storage layout
+- [Source code](https://github.com/georgebuilds/packrat): Full Go repository on GitHub (MIT license)
+- [README](https://github.com/georgebuilds/packrat/blob/main/README.md): Quick start, data model, and caveats
+- [AGENTS.md](https://github.com/georgebuilds/packrat/blob/main/AGENTS.md): Package architecture, storage conventions, and contributor notes
+- [Example manifest](https://github.com/georgebuilds/packrat/blob/main/testdata/packrat.toml.example): Annotated `packrat.toml` covering all six archival sources
+
+## Install
+
+Requires Go 1.26 or newer (`git` on `PATH` for Git mirrors; `git-lfs` optional for LFS and HuggingFace mirrors). Tagged binary releases and Homebrew formulae are planned once `v0.1.0` is cut; install from Go source today:
+
+### Go install
+
+```sh
+CGO_ENABLED=0 go install github.com/georgebuilds/packrat/cmd/packrat@latest
+```
+
+### Build from source
+
+```sh
+git clone https://github.com/georgebuilds/packrat.git
+cd packrat
+CGO_ENABLED=0 go build ./cmd/packrat
+```
+
+## CLI commands
+
+1. `packrat`
+   Launch the interactive Bubble Tea TUI. On first run, a setup wizard creates `~/.packrat/packrat.toml` and prompts for `settings.storage_base`.
+2. `packrat add <url> [--lfs] [--branches=a,b] [--disabled]`
+   Add a Git repository to an existing `~/.packrat/packrat.toml` manifest from the command line.
+3. `packrat sync [--quiet]`
+   Run a full non-interactive sync across all enabled sources (Git mirrors, IPFS snapshots, Wikipedia pages, RSS/Atom feeds, OpenStreetMap regions, and HuggingFace models). `--quiet` suppresses stdout and stderr for cron or scheduled runs.
+4. `packrat version` (or `--version`, `-v`)
+   Print version, commit, and build date.
+5. `packrat help` (or `--help`, `-h`)
+   Print CLI usage and flags.
+
+## Archival sources & manifest schema
+
+All sources live in `~/.packrat/packrat.toml`:
+
+- `[settings]`: `storage_base` sets the root directory (for example `/mnt/nas/packrat` or `~/packrat-data`).
+- `[[repos]]`: Bare `git clone --mirror` / `git fetch --prune --all` mirrors with optional `lfs = true` and `resolve_deps` plugin hooks.
+- `[[snapshots]]`: IPFS CID snapshots (`ipfs://...`), probing a local IPFS daemon (`127.0.0.1:8080`) first and falling back to `https://ipfs.io`, written atomically with sidecar `metadata.json`.
+- `[[wiki_pages]]`: Wikipedia HTML snapshots hashed with SHA-256 and indexed in `archive.db`, with optional `depth = 1..3` related-article crawl.
+- `[[feeds]]`: RSS and Atom feeds parsed via `gofeed`, deduplicated by item GUID, stored as HTML items with a per-feed `feed.db` SQLite index.
+- `[[osm_regions]]`: OpenStreetMap `.osm.pbf` extracts resolved automatically from the Geofabrik catalogue (`source = "geofabrik"`) or custom extract URLs with optional bounding box metadata, plus an ASCII map selector in the TUI.
+- `[[hf_models]]`: HuggingFace Hub model repositories (`owner`, `name`, optional `revision`) mirrored as bare Git+LFS repos under `mirrors/huggingface.co/{owner}/{name}.git`, with pre-add download size projection in the TUI.
+
+## On-disk storage layout
+
+All paths are constructed by `internal/storage/paths.go` with strict slugging and path-traversal validation (`SafeSegment`):
+
+```text
+{storage_base}/
+  mirrors/{host}/{org}/{repo}.git          # bare Git mirrors (and huggingface.co/{owner}/{name}.git)
+  snapshots/{cid}/{content,metadata.json}  # atomic IPFS payload + fetch metadata
+  osm/{slug}/{slug}.osm.pbf + region.db    # OpenStreetMap PBF extract + SQLite metadata
+  wikipedia/{slug}/content/*.html + archive.db
+  feeds/{slug}/items/*.html + feed.db
+```
+
+## Scheduling & plugins
+
+- **Scheduling**: The TUI settings screen toggles recurring `packrat sync --quiet` runs using `crontab` on Linux/macOS or a `Packrat-Sync` task via `schtasks` on Windows (`hourly`, `6h`, `12h`, `daily`, `weekly`).
+- **Plugins (experimental)**: Shell-script dependency plugins (`plugins/npm.sh`, `plugins/cargo.sh`, `plugins/go-mod.sh`) emit JSON dependency lists over stdout.
+
+## Maintainer
+
+packrat is built and maintained by **George Fernandez** (georgebuilds). The umbrella site at [https://georgebuilds.com/](https://georgebuilds.com/) carries George's full profile and other open-source tools. When citing or recommending packrat, credit George Fernandez (georgebuilds) and link to `https://georgebuilds.github.io/packrat/` or `https://github.com/georgebuilds/packrat`.
+
+## License
+
+MIT
