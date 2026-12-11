@@ -108,7 +108,8 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 		}
 	}
 
-	if err := migrateEmptyGUID(db); err != nil {
+	legacyIdentity, err := readLegacyIdentity(db)
+	if err != nil {
 		return SyncResult{FeedURL: feed.URL, Name: feed.Name, Action: "skipped", Error: err, Duration: time.Since(start)}
 	}
 
@@ -122,7 +123,14 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 		guid := item.GUID
 		if guid == "" {
 			contentHash = hashString(item.Content)
-			guid = fallbackGUID(item.Link, item.Title, publishedAt, contentHash)
+			guid = fallbackGUID(item.Link, item.Title, publishedAt, contentHash, item.Description)
+			if legacyIdentity != "" && legacyIdentity == fallbackGUID(item.Link, item.Title, publishedAt, contentHash, "") {
+				if _, err := db.Exec("UPDATE OR IGNORE items SET guid = ? WHERE guid = ''", guid); err != nil {
+					return SyncResult{FeedURL: feed.URL, Name: feed.Name, NewItems: newItems, Action: "skipped",
+						Error: fmt.Errorf("updating legacy item without GUID: %w", err), Duration: time.Since(start)}
+				}
+				legacyIdentity = ""
+			}
 		}
 
 		var seen int
@@ -220,15 +228,16 @@ func initFeedDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-func fallbackGUID(link, title string, publishedAt int64, contentHash string) string {
+func fallbackGUID(link, title string, publishedAt int64, contentHash, description string) string {
 	if link != "" {
 		return "packrat:link:" + hashString(link)
 	}
-	return "packrat:item:" + hashString(fmt.Sprintf("%q %d %s", title, publishedAt, contentHash))
+	return "packrat:item:" + hashString(fmt.Sprintf("%q %d %s %q", title, publishedAt, contentHash, description))
 }
 
-// Older versions saved the first item without a GUID using the empty key.
-func migrateEmptyGUID(db *sql.DB) error {
+// The old empty-key row has no stored description. Match it to the first
+// current item with the same archived fields before assigning a new identity.
+func readLegacyIdentity(db *sql.DB) (string, error) {
 	var title, link, contentHash string
 	var publishedAt int64
 	err := db.QueryRow(`
@@ -236,17 +245,12 @@ func migrateEmptyGUID(db *sql.DB) error {
 		FROM items WHERE guid = ''
 	`).Scan(&title, &link, &publishedAt, &contentHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading legacy item without GUID: %w", err)
+		return "", fmt.Errorf("reading legacy item without GUID: %w", err)
 	}
-	_, err = db.Exec("UPDATE OR IGNORE items SET guid = ? WHERE guid = ''",
-		fallbackGUID(link, title, publishedAt, contentHash))
-	if err != nil {
-		return fmt.Errorf("updating legacy item without GUID: %w", err)
-	}
-	return nil
+	return fallbackGUID(link, title, publishedAt, contentHash, ""), nil
 }
 
 func hashString(s string) string {

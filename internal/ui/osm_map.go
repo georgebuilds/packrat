@@ -323,6 +323,7 @@ type regionLookupMsg struct {
 }
 
 func (m OSMMapModel) openRegionLookup() OSMMapModel {
+	m.regionRequest++
 	m.mode = modeRegionLookup
 	m.Region = nil
 	m.regionLoading = false

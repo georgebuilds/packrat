@@ -49,3 +49,19 @@ func TestMapSavesConfirmedGeofabrikRegion(t *testing.T) {
 		t.Fatalf("invalid saved region: %+v", after.OSMRegions)
 	}
 }
+
+func TestReopenedMapLookupIgnoresCancelledResult(t *testing.T) {
+	m := NewOSMMapModel(36, -95, 12).openRegionLookup()
+	m.searchInput.SetValue("Oklahoma")
+	pending, cmd := m.updateRegionLookup(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected a pending lookup")
+	}
+	inflight := pending.(OSMMapModel)
+	cancelled, _ := inflight.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	reopened := cancelled.(OSMMapModel).openRegionLookup()
+	next, _ := reopened.Update(regionLookupMsg{request: inflight.regionRequest, region: &osm.Region{Name: "Oklahoma"}})
+	if got := next.(OSMMapModel); got.mode != modeRegionLookup || got.Region != nil {
+		t.Fatal("cancelled lookup replaced the reopened picker")
+	}
+}
