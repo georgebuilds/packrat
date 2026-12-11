@@ -96,9 +96,11 @@ Caveats worth knowing:
 
 - `repos.branches` is parsed today but not yet honoured — every clone is a
   full `--mirror`. A warning is printed on clone if the field is set.
-- `packrat sync` runs Git, IPFS, Wikipedia, and RSS. OSM regions are
-  currently synced only from the OSM screen in the TUI or via the dev-only
-  `packrat-osm` binary.
+- `packrat sync` runs Git, IPFS, Wikipedia, RSS, OpenStreetMap, and
+  Hugging Face sync. The TUI’s Sync All runs the same source types.
+- In the Maps screen, press `g` to find a downloadable Geofabrik region by
+  name and confirm it before saving. Drawn areas can help you explore the map.
+  To archive a specific PBF URL, add a custom region with a URL in the manifest.
 
 ## Scheduling
 

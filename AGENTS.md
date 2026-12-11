@@ -58,10 +58,8 @@ single-source runners that share the same internal packages.
 | `cmd/packrat-rss`  | RSS/Atom-only sync of all manifest feeds.                  | No        |
 | `cmd/packrat-wiki` | Wikipedia-only archival of all manifest pages.             | No        |
 
-`packrat sync` runs Git + IPFS + Wikipedia + RSS. **OSM is not included
-in the unified sync today** — it can only be triggered from the OSM map
-screen in the TUI or via `packrat-osm`. This is a latent gap rather than
-a deliberate decision (see Open issues).
+`packrat sync` and the TUI’s Sync All run Git, IPFS, Wikipedia, RSS,
+OpenStreetMap, and Hugging Face sync.
 
 ---
 
@@ -241,10 +239,6 @@ These are the things a future contributor (or audit pass) is most likely
 to hit. They're either explicit `TODO`s in the code or unresolved gaps
 spotted while writing this doc.
 
-- **`packrat sync` does not run OSM.** Both `cmd/packrat/main.go` and
-  `internal/ui/sync.go` orchestrate git/ipfs/wiki/rss but skip
-  `osm.Sync`. The OSM regions in the manifest only get fetched from the
-  TUI's OSM map screen or via the dev-only `packrat-osm` binary.
 - **`repos.branches` is parsed but ignored.** `git.CloneWithOpts` warns
   and falls through to full `--mirror`. Implementing this needs
   `--single-branch` + per-branch fetch refspecs and a way to migrate
