@@ -20,8 +20,8 @@ import (
 // caller hands us a too-deep WikiPage, BFS short-circuits at MaxWikiDepth
 // hops and stops walking after maxTotalFetches pages per root.
 const (
-	maxLinksPerParent = 50
-	maxTotalFetches   = 200
+	maxLinksPerParent  = 50
+	maxTotalFetches    = 200
 	crawlPolitenessGap = 300 * time.Millisecond
 )
 
@@ -265,19 +265,13 @@ func openPageStore(displayName, storageBase string) (string, *sql.DB, error) {
 	return contentDir, db, nil
 }
 
-// fetchIfChanged runs the existing "has-changed → fetch" flow and translates
-// the outcome into an action string compatible with SyncResult.Action.
 func fetchIfChanged(pageURL, contentDir string, db *sql.DB) (*web.SnapshotMetadata, string, error) {
-	changed, err := web.HasChanged(pageURL, db)
+	meta, err := web.FetchIfChanged(pageURL, contentDir, db)
 	if err != nil {
 		return nil, "skipped", err
 	}
-	if !changed {
+	if meta == nil {
 		return nil, "unchanged", nil
-	}
-	meta, err := web.Fetch(pageURL, contentDir, db)
-	if err != nil {
-		return nil, "skipped", err
 	}
 	return meta, "archived", nil
 }
@@ -290,7 +284,7 @@ func readLatestSnapshot(contentDir string, db *sql.DB, pageURL string) []byte {
 	row := db.QueryRow(`
 		SELECT content_file FROM snapshots
 		WHERE url = ?
-		ORDER BY fetched_at DESC
+		ORDER BY fetched_at DESC, id DESC
 		LIMIT 1
 	`, pageURL)
 	if err := row.Scan(&contentFile); err != nil {

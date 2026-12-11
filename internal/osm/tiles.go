@@ -81,13 +81,11 @@ func (tc *TileCache) Style() TileStyle {
 	return tc.style
 }
 
-func (tc *TileCache) tileURL(z, x, y int) string {
-	style := tc.Style()
+func tileURL(style TileStyle, z, x, y int) string {
 	return fmt.Sprintf(tileURLTemplates[style], z, x, y)
 }
 
-func (tc *TileCache) tilePath(z, x, y int) string {
-	style := tc.Style()
+func (tc *TileCache) tilePath(style TileStyle, z, x, y int) string {
 	return filepath.Join(tc.baseDir, string(style), fmt.Sprintf("%d/%d/%d.png", z, x, y))
 }
 
@@ -98,15 +96,16 @@ func (tc *TileCache) Get(z, x, y int) (image.Image, error) {
 
 // GetCtx fetches a tile with cancellation support.
 func (tc *TileCache) GetCtx(ctx context.Context, z, x, y int) (image.Image, error) {
-	cachePath := tc.tilePath(z, x, y)
+	style := tc.Style()
+	cachePath := tc.tilePath(style, z, x, y)
 	if img, err := tc.loadCached(cachePath); err == nil {
 		return img, nil
 	}
-	return tc.fetchAndCache(ctx, z, x, y)
+	return tc.fetchAndCache(ctx, style, z, x, y)
 }
 
 // fetchAndCache downloads a tile, rate-limiting only actual network requests.
-func (tc *TileCache) fetchAndCache(ctx context.Context, z, x, y int) (image.Image, error) {
+func (tc *TileCache) fetchAndCache(ctx context.Context, style TileStyle, z, x, y int) (image.Image, error) {
 	// Serialize network requests to respect tile server rate limits (~2 req/s).
 	tc.rateLimitMu.Lock()
 	elapsed := time.Since(tc.lastFetch)
@@ -122,7 +121,7 @@ func (tc *TileCache) fetchAndCache(ctx context.Context, z, x, y int) (image.Imag
 	tc.lastFetch = time.Now()
 	tc.rateLimitMu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", tc.tileURL(z, x, y), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", tileURL(style, z, x, y), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +142,7 @@ func (tc *TileCache) fetchAndCache(ctx context.Context, z, x, y int) (image.Imag
 		return nil, err
 	}
 
-	tc.saveToCache(tc.tilePath(z, x, y), img)
+	tc.saveToCache(tc.tilePath(style, z, x, y), img)
 	return img, nil
 }
 
@@ -179,6 +178,7 @@ func (tc *TileCache) GetGrid(ctx context.Context, z, centerX, centerY, gridSize 
 // are fetched concurrently subject to the rate-limit mutex. The context cancels
 // in-flight fetches so the UI can drop stale work when the user pans/zooms.
 func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, centerY, gridSize int, progress chan<- [2]int) ([][]image.Image, error) {
+	style := tc.Style()
 	offset := gridSize / 2
 	grid := make([][]image.Image, gridSize)
 	for i := range grid {
@@ -206,7 +206,7 @@ func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, center
 	for dy := -offset; dy <= offset; dy++ {
 		for dx := -offset; dx <= offset; dx++ {
 			r, c := dy+offset, dx+offset
-			cachePath := tc.tilePath(z, centerX+dx, centerY+dy)
+			cachePath := tc.tilePath(style, z, centerX+dx, centerY+dy)
 			if img, err := tc.loadCached(cachePath); err == nil {
 				grid[r][c] = img
 				sendProgress()
@@ -222,7 +222,7 @@ func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, center
 		wg.Add(1)
 		go func(p pos) {
 			defer wg.Done()
-			img, err := tc.fetchAndCache(ctx, z, p.tx, p.ty)
+			img, err := tc.fetchAndCache(ctx, style, z, p.tx, p.ty)
 			if err == nil {
 				mu.Lock()
 				grid[p.row][p.col] = img
@@ -253,13 +253,14 @@ func (tc *TileCache) PreFetch(ctx context.Context, z, centerX, centerY, gridSize
 
 // GetCachedGrid returns only tiles already on disk — no network calls.
 func (tc *TileCache) GetCachedGrid(z, centerX, centerY, gridSize int) [][]image.Image {
+	style := tc.Style()
 	offset := gridSize / 2
 	grid := make([][]image.Image, gridSize)
 
 	for dy := -offset; dy <= offset; dy++ {
 		row := make([]image.Image, gridSize)
 		for dx := -offset; dx <= offset; dx++ {
-			cachePath := tc.tilePath(z, centerX+dx, centerY+dy)
+			cachePath := tc.tilePath(style, z, centerX+dx, centerY+dy)
 			if img, err := tc.loadCached(cachePath); err == nil {
 				row[dx+offset] = img
 			}

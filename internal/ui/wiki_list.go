@@ -296,22 +296,9 @@ func (m wikiListModel) saveToManifestWithDepth(depth int) tea.Cmd {
 	title := m.articleTitle
 	articleURL := m.articleURL
 	return func() tea.Msg {
-		manifest, err := config.LoadManifest(manifestPath)
-		if err != nil {
-			return wikiPageSavedMsg{err}
-		}
-		for _, p := range manifest.WikiPages {
-			if p.URL == articleURL {
-				return wikiPageSavedMsg{fmt.Errorf("%q is already in your manifest", title)}
-			}
-		}
-		manifest.WikiPages = append(manifest.WikiPages, config.WikiPage{
-			URL:     articleURL,
-			Name:    title,
-			Enabled: true,
-			Depth:   depth,
-		})
-		return wikiPageSavedMsg{config.WriteManifest(manifestPath, manifest)}
+		return wikiPageSavedMsg{config.AddWikiPage(manifestPath, config.WikiPage{
+			URL: articleURL, Name: title, Enabled: true, Depth: depth,
+		})}
 	}
 }
 

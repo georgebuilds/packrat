@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/georgebuilds/packrat/internal/storage"
 )
 
 type WikiPage struct {
@@ -145,32 +145,8 @@ func WriteManifest(path string, m *Manifest) (err error) {
 	return os.Rename(tmpName, path)
 }
 
-// withManifestLock serialises read-modify-write operations on the manifest
-// across processes using a sibling lockfile created with O_CREATE|O_EXCL.
-// The lock is released when fn returns. lockTimeout bounds how long we will
-// wait for a stale-looking lock before giving up.
 func withManifestLock(path string, fn func() error) error {
-	lockPath := path + ".lock"
-	const (
-		pollInterval = 50 * time.Millisecond
-		lockTimeout  = 10 * time.Second
-	)
-	deadline := time.Now().Add(lockTimeout)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_ = f.Close()
-			defer os.Remove(lockPath) //nolint:errcheck
-			return fn()
-		}
-		if !os.IsExist(err) {
-			return fmt.Errorf("acquiring manifest lock: %w", err)
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("manifest lock %s held for more than %s; remove it manually if no other packrat process is running", lockPath, lockTimeout)
-		}
-		time.Sleep(pollInterval)
-	}
+	return storage.WithFileLock(path+".lock", "manifest", fn)
 }
 
 // AddRepo appends repo to the manifest at path.
@@ -259,5 +235,39 @@ func ToggleHFModel(path, owner, name string) error {
 			}
 		}
 		return fmt.Errorf("hf model %s/%s not found in manifest", owner, name)
+	})
+}
+
+// AddOSMRegion appends a region while holding the manifest writer lock.
+func AddOSMRegion(manifestPath string, region OSMRegion) error {
+	return withManifestLock(manifestPath, func() error {
+		mf, err := LoadManifest(manifestPath)
+		if err != nil {
+			return err
+		}
+		for _, r := range mf.OSMRegions {
+			if r.Name == region.Name {
+				return fmt.Errorf("region %q already in manifest", region.Name)
+			}
+		}
+		mf.OSMRegions = append(mf.OSMRegions, region)
+		return WriteManifest(manifestPath, mf)
+	})
+}
+
+// AddWikiPage appends a page while holding the manifest writer lock.
+func AddWikiPage(path string, page WikiPage) error {
+	return withManifestLock(path, func() error {
+		manifest, err := LoadManifest(path)
+		if err != nil {
+			return err
+		}
+		for _, existing := range manifest.WikiPages {
+			if existing.URL == page.URL {
+				return fmt.Errorf("%q is already in your manifest", page.Name)
+			}
+		}
+		manifest.WikiPages = append(manifest.WikiPages, page)
+		return WriteManifest(path, manifest)
 	})
 }

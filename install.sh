@@ -44,13 +44,11 @@ tar -xzf "${TMPDIR}/${FILENAME}" -C "${TMPDIR}"
 
 # Install binary
 if [ -w "${INSTALL_DIR}" ]; then
-    cp "${TMPDIR}/packrat" "${INSTALL_DIR}/packrat"
+    install -m 0755 "${TMPDIR}/packrat" "${INSTALL_DIR}/packrat"
 else
     echo "Need sudo to install to ${INSTALL_DIR}"
-    sudo cp "${TMPDIR}/packrat" "${INSTALL_DIR}/packrat"
+    sudo install -m 0755 "${TMPDIR}/packrat" "${INSTALL_DIR}/packrat"
 fi
-
-chmod +x "${INSTALL_DIR}/packrat"
 
 # Install plugins
 PLUGIN_DIR="${HOME}/.packrat/plugins"

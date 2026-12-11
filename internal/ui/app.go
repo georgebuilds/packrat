@@ -699,9 +699,10 @@ func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// returning to the menu. Quit signals from the nested model are
 		// discarded; the parent program continues running.
 		m.state = stateMenu
-		if newMap.Selection != nil {
-			region := osmRegionFromSelection(newMap)
-			if err := addOSMRegion(m.manifestPath, region); err != nil {
+		if newMap.Region != nil {
+			r := newMap.Region
+			region := config.OSMRegion{Name: r.Name, Source: r.Source, URL: r.URL, Enabled: true}
+			if err := config.AddOSMRegion(m.manifestPath, region); err != nil {
 				m.errMsg = "Could not save OSM region: " + err.Error()
 				return m, nil
 			}
@@ -712,45 +713,6 @@ func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, cmd
-}
-
-// osmRegionFromSelection converts the OSM map's confirmed selection into a
-// config.OSMRegion. The name is the geocoder's last-jumped target if any,
-// otherwise a coordinate-based slug derived from the bbox center.
-func osmRegionFromSelection(m OSMMapModel) config.OSMRegion {
-	bb := *m.Selection
-	name := strings.TrimSpace(m.jumpTarget)
-	if name == "" {
-		c := bb.Center()
-		name = fmt.Sprintf("region_%.3f_%.3f", c.Lat, c.Lng)
-	}
-	return config.OSMRegion{
-		Name:    name,
-		Source:  "custom",
-		MinLat:  bb.MinLat,
-		MinLng:  bb.MinLng,
-		MaxLat:  bb.MaxLat,
-		MaxLng:  bb.MaxLng,
-		Enabled: true,
-	}
-}
-
-// addOSMRegion appends a region to the manifest. Implemented inline because
-// config has no AddOSMRegion helper yet; this is the same load/append/write
-// pattern used by config.AddRepo, minus the cross-process lock (the TUI is
-// single-process).
-func addOSMRegion(manifestPath string, region config.OSMRegion) error {
-	mf, err := config.LoadManifest(manifestPath)
-	if err != nil {
-		return err
-	}
-	for _, r := range mf.OSMRegions {
-		if r.Name == region.Name {
-			return fmt.Errorf("region %q already in manifest", region.Name)
-		}
-	}
-	mf.OSMRegions = append(mf.OSMRegions, region)
-	return config.WriteManifest(manifestPath, mf)
 }
 
 func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {

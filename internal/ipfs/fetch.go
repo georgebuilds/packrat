@@ -132,7 +132,12 @@ func Download(snapshotURL, storageBase string) (destDir string, size int64, err 
 	defer body.Close()
 
 	// Stream to a temp file beside the final path, then atomically rename.
-	tempPath := contentPath + ".tmp"
+	workDir, err := os.MkdirTemp(destDir, ".download-*")
+	if err != nil {
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL, Err: err}
+	}
+	defer os.RemoveAll(workDir)
+	tempPath := filepath.Join(workDir, "content")
 	f, err := os.Create(tempPath)
 	if err != nil {
 		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
@@ -142,21 +147,18 @@ func Download(snapshotURL, storageBase string) (destDir string, size int64, err 
 	n, copyErr := io.Copy(f, body)
 	closeErr := f.Close()
 	if copyErr != nil {
-		os.Remove(tempPath)
 		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("streaming download: %w", copyErr)}
 	}
 	if closeErr != nil {
-		os.Remove(tempPath)
 		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
 			Err: fmt.Errorf("closing content file: %w", closeErr)}
 	}
 
 	// Write metadata BEFORE renaming the content into place. If meta-write
 	// fails we abort and clean up the temp content. If the rename succeeds
-	// but a later step crashes, callers must verify both the content file
-	// and metadata.json exist — meta-without-file is a tolerable partial
-	// state since lookups already need an existence check.
+	// after metadata is written, both files are in place. If publication is
+	// interrupted first, the missing content lets a subsequent sync retry.
 	meta := snapshotMeta{
 		URL:         snapshotURL,
 		CID:         cid,
@@ -164,19 +166,26 @@ func Download(snapshotURL, storageBase string) (destDir string, size int64, err 
 		Size:        n,
 		GatewayUsed: gatewayUsed,
 	}
-	if err := writeMeta(metaPath, meta); err != nil {
-		os.Remove(tempPath)
-		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
-			Err: fmt.Errorf("metadata write: %w", err)}
+	size = n
+	err = storage.WithFileLock(filepath.Join(destDir, ".publish.lock"), "snapshot", func() error {
+		if existing, err := os.Stat(contentPath); err == nil {
+			size = existing.Size()
+			return nil
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := writeMeta(metaPath, meta); err != nil {
+			return fmt.Errorf("metadata write: %w", err)
+		}
+		if err := os.Rename(tempPath, contentPath); err != nil {
+			return fmt.Errorf("finalising content file: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL, Err: err}
 	}
-
-	if err := os.Rename(tempPath, contentPath); err != nil {
-		os.Remove(tempPath)
-		return destDir, 0, &IPFSError{Op: "write", SnapshotURL: snapshotURL,
-			Err: fmt.Errorf("finalising content file: %w", err)}
-	}
-
-	return destDir, n, nil
+	return destDir, size, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -329,10 +338,14 @@ func writeMeta(path string, meta snapshotMeta) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
-	return enc.Encode(meta)
+	encodeErr := enc.Encode(meta)
+	closeErr := f.Close()
+	if encodeErr != nil {
+		return encodeErr
+	}
+	return closeErr
 }
 
 func readMetaSize(path string) int64 {
