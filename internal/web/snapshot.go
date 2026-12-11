@@ -94,10 +94,9 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-// Fetch downloads url, saves the body to destDir/<timestamp>-<rand>.html, and
-// records metadata in db. The write is atomic (temp file → rename); if the
-// DB insert fails after rename, the renamed file is removed to avoid orphans.
-func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
+// FetchIfChanged streams the response to disk and archives it if its hash
+// differs from the latest snapshot. It returns nil for unchanged content.
+func FetchIfChanged(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
 	resp, err := fetchHTML(url)
 	if err != nil {
 		return nil, err
@@ -133,12 +132,26 @@ func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
 		return nil, closeErr
 	}
 
+	contentHash := fmt.Sprintf("%x", hash.Sum(nil))
+	var lastHash string
+	err = db.QueryRow(`
+		SELECT content_hash FROM snapshots
+		WHERE url = ?
+		ORDER BY fetched_at DESC, id DESC
+		LIMIT 1
+	`, url).Scan(&lastHash)
+	if err != nil && err != sql.ErrNoRows {
+		os.Remove(tempPath)
+		return nil, err
+	}
+	if contentHash == lastHash {
+		os.Remove(tempPath)
+		return nil, nil
+	}
 	if err := os.Rename(tempPath, finalPath); err != nil {
 		os.Remove(tempPath)
 		return nil, err
 	}
-
-	contentHash := fmt.Sprintf("%x", hash.Sum(nil))
 
 	_, err = db.Exec(`
 		INSERT INTO snapshots (url, fetched_at, content_hash, content_file, size)
@@ -155,41 +168,6 @@ func Fetch(url, destDir string, db *sql.DB) (*SnapshotMetadata, error) {
 		ContentHash: contentHash,
 		Size:        size,
 	}, nil
-}
-
-// HasChanged returns true when url's current content hash differs from the
-// most recently stored hash. Returns true (treat as changed) when no prior
-// snapshot exists. A non-2xx response is reported as an error so callers
-// skip the URL rather than archive an error page.
-func HasChanged(url string, db *sql.DB) (bool, error) {
-	var lastHash string
-	err := db.QueryRow(`
-		SELECT content_hash FROM snapshots
-		WHERE url = ?
-		ORDER BY fetched_at DESC
-		LIMIT 1
-	`, url).Scan(&lastHash)
-
-	if err == sql.ErrNoRows {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-
-	resp, err := fetchHTML(url)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, resp.Body); err != nil {
-		return false, err
-	}
-	currentHash := fmt.Sprintf("%x", h.Sum(nil))
-
-	return currentHash != lastHash, nil
 }
 
 func randHex(n int) (string, error) {

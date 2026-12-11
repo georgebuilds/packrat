@@ -22,6 +22,8 @@ const (
 	modeDraw
 	modeSearch
 	modeSearchResults
+	modeRegionLookup
+	modeRegionConfirm
 )
 
 const mapGridSize = 5
@@ -33,6 +35,7 @@ type OSMMapModel struct {
 	// Exported — readable by parent after program ends
 	Selection *osm.BoundingBox
 	Done      bool
+	Region    *osm.Region
 
 	// View state
 	centerLat float64
@@ -62,6 +65,10 @@ type OSMMapModel struct {
 	searchCursor  int
 	searching     bool   // geocode in-flight
 	jumpTarget    string // name of location being jumped to, cleared when tiles complete
+
+	regionRequest uint64
+	regionLoading bool
+	regionMessage string
 
 	// Cancellation for in-flight tile + prefetch goroutines. Holding an arrow
 	// key fires one Update per repeat; without this, every fetch leaks until
@@ -145,6 +152,8 @@ func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSearch(msg)
 		case modeSearchResults:
 			return m.updateSearchResults(msg)
+		case modeRegionLookup, modeRegionConfirm:
+			return m.updateRegionLookup(msg)
 		default:
 			return m.updatePanDraw(msg)
 		}
@@ -168,7 +177,23 @@ func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.jumpTarget = ""
 		return m, nil
 
+	case regionLookupMsg:
+		if m.mode != modeRegionLookup || msg.request != m.regionRequest {
+			return m, nil
+		}
+		m.regionLoading = false
+		if msg.err != nil {
+			m.regionMessage = msg.err.Error()
+			return m, nil
+		}
+		m.Region = msg.region
+		m.mode = modeRegionConfirm
+		return m, nil
+
 	case geocodeResultsMsg:
+		if m.mode != modeSearch || !m.searching {
+			return m, nil
+		}
 		m.searching = false
 		if msg.err != nil {
 			m.err = msg.err
@@ -265,10 +290,12 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		if m.Selection != nil {
-			m.Done = true
-			return m, tea.Quit
+			return m.openRegionLookup(), nil
 		}
 		return m, nil
+
+	case "g":
+		return m.openRegionLookup(), nil
 
 	case "/":
 		m.mode = modeSearch
@@ -286,6 +313,63 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startFetch()
 	}
 
+	return m, nil
+}
+
+type regionLookupMsg struct {
+	request uint64
+	region  *osm.Region
+	err     error
+}
+
+func (m OSMMapModel) openRegionLookup() OSMMapModel {
+	m.mode = modeRegionLookup
+	m.Region = nil
+	m.regionLoading = false
+	m.regionMessage = ""
+	m.searchInput.Placeholder = "Region name, e.g. Oklahoma"
+	m.searchInput.Reset()
+	m.searchInput.Focus()
+	return m
+}
+
+func (m OSMMapModel) updateRegionLookup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modePan
+		m.Region = nil
+		m.Selection = nil
+		m.dragStart = nil
+		m.searchInput.Placeholder = "Search for a place..."
+		return m, nil
+	case "enter":
+		if m.mode == modeRegionConfirm {
+			m.Done = true
+			return m, tea.Quit
+		}
+		if m.regionLoading {
+			return m, nil
+		}
+		query := strings.TrimSpace(m.searchInput.Value())
+		if query == "" {
+			m.regionMessage = "Enter a region name."
+			return m, nil
+		}
+		m.regionRequest++
+		request := m.regionRequest
+		m.regionLoading = true
+		m.regionMessage = ""
+		return m, func() tea.Msg {
+			region, err := osm.FindRegion(query)
+			return regionLookupMsg{request: request, region: region, err: err}
+		}
+	default:
+		if m.mode == modeRegionLookup && !m.regionLoading {
+			var cmd tea.Cmd
+			m.searchInput, cmd = m.searchInput.Update(msg)
+			return m, cmd
+		}
+	}
 	return m, nil
 }
 
@@ -333,6 +417,20 @@ func (m OSMMapModel) updateSearchResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m OSMMapModel) View() string {
+	if m.mode == modeRegionLookup {
+		guidance := "Choose a downloadable Geofabrik region by name."
+		if m.Selection != nil {
+			guidance = "Drawn areas are previews. Choose a downloadable Geofabrik region by name."
+		}
+		if m.regionLoading {
+			return guidance + "\nSearching the Geofabrik catalogue…\nEsc cancel"
+		}
+		return strings.Join([]string{guidance, m.searchInput.View(), m.regionMessage, "Enter search  │  Esc cancel"}, "\n")
+	}
+	if m.mode == modeRegionConfirm {
+		return fmt.Sprintf("Downloadable Geofabrik region: %s\n%s\nEnter save  │  Esc cancel", m.Region.Name, m.Region.URL)
+	}
+
 	if m.err != nil {
 		return fmt.Sprintf("Error loading tiles: %v\nPress q to exit", m.err)
 	}
@@ -556,9 +654,9 @@ func (m OSMMapModel) renderStatus() string {
 func (m OSMMapModel) renderHints() string {
 	switch m.mode {
 	case modeDraw:
-		return "←→↑↓ adjust box  │  Space cancel  │  Enter confirm"
+		return "←→↑↓ adjust box  │  Space cancel  │  Enter find Geofabrik region"
 	default:
-		return "←→↑↓ pan  │  +/- zoom  │  Space draw  │  / search  │  1-3 mode  │  q quit"
+		return "←→↑↓ pan  │  +/- zoom  │  Space draw  │  g add region  │  / search  │  1-3 mode  │  q quit"
 	}
 }
 

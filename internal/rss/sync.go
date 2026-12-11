@@ -108,10 +108,25 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 		}
 	}
 
+	if err := migrateEmptyGUID(db); err != nil {
+		return SyncResult{FeedURL: feed.URL, Name: feed.Name, Action: "skipped", Error: err, Duration: time.Since(start)}
+	}
+
 	newItems := 0
 	for _, item := range parsedFeed.Items {
+		var contentHash string
+		var publishedAt int64
+		if item.PublishedParsed != nil {
+			publishedAt = item.PublishedParsed.Unix()
+		}
+		guid := item.GUID
+		if guid == "" {
+			contentHash = hashString(item.Content)
+			guid = fallbackGUID(item.Link, item.Title, publishedAt, contentHash)
+		}
+
 		var seen int
-		err := db.QueryRow("SELECT 1 FROM items WHERE guid = ?", item.GUID).Scan(&seen)
+		err := db.QueryRow("SELECT 1 FROM items WHERE guid = ?", guid).Scan(&seen)
 		if err == nil {
 			continue
 		}
@@ -121,12 +136,14 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 				Name:     feed.Name,
 				NewItems: newItems,
 				Action:   "skipped",
-				Error:    fmt.Errorf("lookup guid %q: %w", item.GUID, err),
+				Error:    fmt.Errorf("lookup guid %q: %w", guid, err),
 				Duration: time.Since(start),
 			}
 		}
 
-		contentHash := hashString(item.Content)
+		if contentHash == "" {
+			contentHash = hashString(item.Content)
+		}
 		now := time.Now()
 		timestamp := now.Unix()
 		contentFile := fmt.Sprintf("%d-%s.html", now.UnixNano(), storage.Slugify(item.Title))
@@ -138,20 +155,15 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 				Name:     feed.Name,
 				NewItems: newItems,
 				Action:   "skipped",
-				Error:    fmt.Errorf("write item %q: %w", item.GUID, err),
+				Error:    fmt.Errorf("write item %q: %w", guid, err),
 				Duration: time.Since(start),
 			}
-		}
-
-		var publishedAt int64
-		if item.PublishedParsed != nil {
-			publishedAt = item.PublishedParsed.Unix()
 		}
 
 		_, err = db.Exec(`
 			INSERT INTO items (guid, title, url, published_at, content_hash, content_file, fetched_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, item.GUID, item.Title, item.Link,
+		`, guid, item.Title, item.Link,
 			publishedAt, contentHash, contentFile, timestamp)
 		if err != nil {
 			os.Remove(contentPath)
@@ -160,7 +172,7 @@ func syncFeed(feed config.Feed, storageBase string, fp *gofeed.Parser) SyncResul
 				Name:     feed.Name,
 				NewItems: newItems,
 				Action:   "skipped",
-				Error:    fmt.Errorf("insert item %q: %w", item.GUID, err),
+				Error:    fmt.Errorf("insert item %q: %w", guid, err),
 				Duration: time.Since(start),
 			}
 		}
@@ -206,6 +218,35 @@ func initFeedDB(dbPath string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func fallbackGUID(link, title string, publishedAt int64, contentHash string) string {
+	if link != "" {
+		return "packrat:link:" + hashString(link)
+	}
+	return "packrat:item:" + hashString(fmt.Sprintf("%q %d %s", title, publishedAt, contentHash))
+}
+
+// Older versions saved the first item without a GUID using the empty key.
+func migrateEmptyGUID(db *sql.DB) error {
+	var title, link, contentHash string
+	var publishedAt int64
+	err := db.QueryRow(`
+		SELECT title, COALESCE(url, ''), COALESCE(published_at, 0), content_hash
+		FROM items WHERE guid = ''
+	`).Scan(&title, &link, &publishedAt, &contentHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading legacy item without GUID: %w", err)
+	}
+	_, err = db.Exec("UPDATE OR IGNORE items SET guid = ? WHERE guid = ''",
+		fallbackGUID(link, title, publishedAt, contentHash))
+	if err != nil {
+		return fmt.Errorf("updating legacy item without GUID: %w", err)
+	}
+	return nil
 }
 
 func hashString(s string) string {

@@ -132,25 +132,53 @@ func runSync(args []string) {
 		exitCode = 1
 	}
 
-	if _, err := ipfs.Sync(manifestPath); err != nil {
+	if results, err := ipfs.Sync(manifestPath); err != nil {
 		fmt.Fprintf(os.Stderr, "ipfs sync error: %v\n", err)
 		exitCode = 1
+	} else {
+		for _, result := range results {
+			if result.Error != nil {
+				fmt.Fprintf(os.Stderr, "ipfs sync error: %v\n", result.Error)
+				exitCode = 1
+			}
+		}
 	}
 
-	if _, err := wiki.Sync(manifestPath); err != nil {
+	if results, err := wiki.Sync(manifestPath); err != nil {
 		fmt.Fprintf(os.Stderr, "wiki sync error: %v\n", err)
 		exitCode = 1
+	} else {
+		for _, result := range results {
+			if result.Error != nil {
+				fmt.Fprintf(os.Stderr, "wiki sync error: %v\n", result.Error)
+				exitCode = 1
+			}
+		}
 	}
 
-	if _, err := rss.Sync(manifestPath); err != nil {
+	if results, err := rss.Sync(manifestPath); err != nil {
 		fmt.Fprintf(os.Stderr, "rss sync error: %v\n", err)
 		exitCode = 1
+	} else {
+		for _, result := range results {
+			if result.Error != nil {
+				fmt.Fprintf(os.Stderr, "rss sync error: %v\n", result.Error)
+				exitCode = 1
+			}
+		}
 	}
 
 	osmResults, err := osm.Sync(manifestPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "osm sync error: %v\n", err)
 		exitCode = 1
+	} else {
+		for _, result := range osmResults {
+			if result.Error != nil {
+				exitCode = 1
+				break
+			}
+		}
 	}
 	if !*quiet && len(osmResults) > 0 {
 		printOSMResults(osmResults)
@@ -252,4 +280,3 @@ Sync flags:
 
 `)
 }
-
