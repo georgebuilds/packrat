@@ -24,8 +24,8 @@ Homebrew:
 brew install georgebuilds/tap/packrat
 ```
 
-Debian/RPM packages are published per release; Chocolatey is published for
-Windows. See the [releases page](https://github.com/georgebuilds/packrat/releases).
+Download Debian and RPM packages or the Windows ZIP from the
+[releases page](https://github.com/georgebuilds/packrat/releases).
 
 From source (Go 1.26+):
 
@@ -125,8 +125,8 @@ end-to-end resolution against bare mirrors is still a work in progress
 
 ## Project status
 
-Active. Tagged releases are published to Homebrew, deb/rpm packages, and
-Chocolatey via GoReleaser. The CLI surface and manifest schema are stable
+Active. GoReleaser publishes tagged releases to GitHub and Homebrew.
+The CLI surface and manifest schema are stable
 enough for personal use; expect rough edges around dependency resolution
 and partial-branch mirroring.
 
