@@ -14,7 +14,15 @@ packrat reconciles a local disk or NAS storage tree against a single declarative
 
 ## Install
 
-Requires Go 1.26 or newer (`git` on `PATH` for Git mirrors; `git-lfs` optional for LFS and HuggingFace mirrors). Tagged binary releases and Homebrew formulae are planned once `v0.1.0` is cut; install from Go source today:
+[Packrat v0.1.0](https://github.com/georgebuilds/packrat/releases/tag/v0.1.0) provides macOS and Linux tarballs for amd64 and arm64, Linux DEB and RPM packages for both architectures, and a Windows amd64 ZIP. Compare the SHA-256 digest of your download with the corresponding entry in [checksums.txt](https://github.com/georgebuilds/packrat/releases/download/v0.1.0/checksums.txt). For example, run `sha256sum packrat_0.1.0_linux_amd64.tar.gz` on Linux before extracting the archive.
+
+On macOS or Linux, install with Homebrew:
+
+```sh
+brew install georgebuilds/tap/packrat
+```
+
+After installation, run `packrat add --help` to see the repository options without creating a manifest. Git mirrors require `git` on `PATH`; LFS and HuggingFace mirrors use `git-lfs`. The following source installs require Go 1.26.3 or newer.
 
 ### Go install
 
