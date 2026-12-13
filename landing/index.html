@@ -26,12 +26,19 @@
       property="og:description"
       content="Maintain local, offline-recoverable mirrors of Git repos, IPFS snapshots, OSM regions, Wikipedia pages, RSS/Atom feeds, and HuggingFace models from a single TOML manifest."
     />
+    <meta property="og:image" content="https://georgebuilds.github.io/packrat/share.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="packrat. Archive what you rely on, straight to disk. The geometric p mark with its amber dot appears above the georgebuilds / packrat. credit." />
     <meta property="og:site_name" content="packrat · georgebuilds" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:locale:alternate" content="es_ES" />
 
     <!-- Twitter / X -->
-    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://georgebuilds.github.io/packrat/share.png" />
+    <meta name="twitter:image:alt" content="packrat. Archive what you rely on, straight to disk. The geometric p mark with its amber dot appears above the georgebuilds / packrat. credit." />
     <meta name="twitter:title" content="packrat: TOML-driven archival mirrors straight to disk" />
     <meta
       name="twitter:description"
@@ -49,6 +56,9 @@
         "@type": "SoftwareApplication",
         "name": "packrat",
         "url": "https://georgebuilds.github.io/packrat/",
+        "softwareVersion": "0.1.0",
+        "downloadUrl": "https://github.com/georgebuilds/packrat/releases/tag/v0.1.0",
+        "image": "https://georgebuilds.github.io/packrat/share.png",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "macOS, Linux, Windows",
         "description": "A TOML-driven Go TUI and CLI for maintaining local, offline-recoverable archival mirrors of Git repositories, IPFS snapshots, OpenStreetMap regions, Wikipedia pages, RSS/Atom feeds, and HuggingFace model repositories.",
@@ -70,7 +80,7 @@
 
     <!-- Favicons -->
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="mask-icon" href="favicon.svg" color="#d4a24c" />
+    <link rel="mask-icon" href="mask-icon.svg" color="#d4a24c" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -283,6 +293,16 @@
         max-width: 14ch;
         opacity: 1;
         transition-delay: 0.04s;
+      }
+      @media (hover: none), (pointer: coarse) {
+        .gb-abbr {
+          max-width: 0;
+          opacity: 0;
+        }
+        .gb-full {
+          max-width: 14ch;
+          opacity: 1;
+        }
       }
       .brand-sep {
         color: var(--soft);
@@ -627,6 +647,10 @@
         line-height: 1.5;
         padding: 0 2px;
       }
+      .install-note a {
+        color: var(--accent);
+        text-underline-offset: 2px;
+      }
       .install-note code {
         font-family: inherit;
         color: var(--muted);
@@ -920,7 +944,15 @@
         font-size: 11px;
         color: var(--soft);
         letter-spacing: 0.03em;
-        padding-top: clamp(10px, 1.5vh, 16px);
+        padding: 14px 16px;
+        background-color: #0a0f24;
+        background-image:
+          radial-gradient(circle at 4% 21%, #efe7d735 1px, transparent 1.5px),
+          radial-gradient(circle at 20% 83%, #efe7d725 1px, transparent 1.5px),
+          radial-gradient(circle at 39% 14%, #efe7d730 1px, transparent 1.5px),
+          radial-gradient(circle at 58% 76%, #efe7d728 1px, transparent 1.5px),
+          radial-gradient(circle at 78% 30%, #efe7d725 1px, transparent 1.5px),
+          radial-gradient(circle at 94% 81%, #efe7d735 1px, transparent 1.5px);
         border-top: 1px solid var(--frame);
       }
       .footnote code {
@@ -1021,6 +1053,9 @@
         .terminal-bar .label {
           display: none;
         }
+        .tool-toggle button {
+          padding-inline: 6px;
+        }
         .terminal-body {
           padding: 11px 11px;
           font-size: 11.5px;
@@ -1043,6 +1078,7 @@
         .cmd.swapping {
           animation: none !important;
         }
+        .gb-link,
         .gb-abbr,
         .gb-full,
         .link,
@@ -1110,8 +1146,19 @@
                   <button
                     type="button"
                     role="tab"
-                    id="install-tab-go"
+                    id="install-tab-brew"
                     aria-selected="true"
+                    aria-controls="install-cmd"
+                    data-install="brew"
+                  >
+                    Homebrew
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    tabindex="-1"
+                    id="install-tab-go"
+                    aria-selected="false"
                     aria-controls="install-cmd"
                     data-install="go"
                   >
@@ -1125,6 +1172,7 @@
                     aria-controls="install-cmd"
                     tabindex="-1"
                     data-install="src"
+                    data-i18n="install.source"
                   >
                     from source
                   </button>
@@ -1133,16 +1181,15 @@
               <div class="terminal-body">
                 <span class="prompt" aria-hidden="true">$</span>
                 <div class="cmd-scroll">
-                  <code class="cmd" id="install-cmd">CGO_ENABLED=0 go install github.com/georgebuilds/packrat/cmd/packrat@latest</code>
+                  <code class="cmd" id="install-cmd">brew install georgebuilds/tap/packrat</code>
                 </div>
                 <button class="copy" id="install-copy" type="button" data-copy-target="install-cmd" data-i18n="btn.copy">
                   copy
                 </button>
               </div>
             </div>
-            <p class="install-note" id="install-note" data-i18n-html="install.note.go">
-              requires Go 1.26+<span class="dot-sep">·</span>pure-Go SQLite (<code>CGO_ENABLED=0</code>)<span class="dot-sep">·</span><code>git-lfs</code> optional for LFS &amp; HF mirrors
-            </p>
+            <p class="install-note" id="install-note" data-i18n-html="install.note.brew">Install with Homebrew on macOS or Linux.</p>
+            <p class="install-note" data-i18n-html="install.release"><a href="https://github.com/georgebuilds/packrat/releases/tag/v0.1.0">v0.1.0 downloads</a> for macOS, Linux and Windows. Compare the file’s SHA-256 digest with <a href="https://github.com/georgebuilds/packrat/releases/download/v0.1.0/checksums.txt">checksums.txt</a>. First command: <code>packrat add --help</code>.</p>
           </div>
 
           <ul class="ticks" role="list">
@@ -1359,7 +1406,7 @@
         <span class="sep" aria-hidden="true">·</span>
         <span><a href="https://github.com/georgebuilds/packrat/blob/main/LICENSE" target="_blank" rel="noopener">mit</a></span>
         <span class="sep" aria-hidden="true">·</span>
-        <span><a href="https://georgebuilds.com">georgebuilds</a></span>
+        <a href="https://georgebuilds.com/">georgebuilds / packrat.</a>
       </footer>
     </div>
 
@@ -1384,10 +1431,14 @@
             lede:
               '<strong>packrat</strong> is a Go TUI and CLI for keeping local, offline-recoverable mirrors of <strong>Git</strong> repos, <strong>IPFS</strong> snapshots, <strong>OpenStreetMap</strong> regions, <strong>Wikipedia</strong> pages, <strong>RSS/Atom</strong> feeds, and <strong>HuggingFace</strong> models.<br /><em>driven by one <code>~/.packrat/packrat.toml</code> manifest<span class="pipe">·</span>no daemon, pure-Go SQLite, cron-ready sync.</em>',
             'install.label': '~ install packrat',
+            'install.source': 'from source',
+            'install.note.brew': 'Install with Homebrew on macOS or Linux.',
+            'install.release':
+              '<a href="https://github.com/georgebuilds/packrat/releases/tag/v0.1.0">v0.1.0 downloads</a> for macOS, Linux and Windows. Compare the file’s SHA-256 digest with <a href="https://github.com/georgebuilds/packrat/releases/download/v0.1.0/checksums.txt">checksums.txt</a>. First command: <code>packrat add --help</code>.',
             'install.note.go':
               'requires Go 1.26+<span class="dot-sep">·</span>pure-Go SQLite (<code>CGO_ENABLED=0</code>)<span class="dot-sep">·</span><code>git-lfs</code> optional for LFS &amp; HF mirrors',
             'install.note.src':
-              'clones and builds <code>./packrat</code> locally with <code>CGO_ENABLED=0</code><span class="dot-sep">·</span>tagged binary &amp; Homebrew releases planned for <code>v0.1.0</code>',
+              'clones and builds <code>./packrat</code> locally with <code>CGO_ENABLED=0</code>',
             'btn.copy': 'copy',
             'btn.copied': 'copied',
             'cap.git':
@@ -1427,10 +1478,14 @@
             lede:
               '<strong>packrat</strong> es una TUI y CLI en Go para mantener réplicas locales y recuperables sin conexión de repos <strong>Git</strong>, capturas <strong>IPFS</strong>, regiones <strong>OpenStreetMap</strong>, páginas de <strong>Wikipedia</strong>, feeds <strong>RSS/Atom</strong> y modelos de <strong>HuggingFace</strong>.<br /><em>gobernada por un solo <code>~/.packrat/packrat.toml</code><span class="pipe">·</span>sin demonio, SQLite en Go puro y sincronización lista para cron.</em>',
             'install.label': '~ instalar packrat',
+            'install.source': 'compilar',
+            'install.note.brew': 'Instala con Homebrew en macOS o Linux.',
+            'install.release':
+              '<a href="https://github.com/georgebuilds/packrat/releases/tag/v0.1.0">Descargas de v0.1.0</a> para macOS, Linux y Windows. Compara el SHA-256 del archivo con <a href="https://github.com/georgebuilds/packrat/releases/download/v0.1.0/checksums.txt">checksums.txt</a>. Primer comando: <code>packrat add --help</code>.',
             'install.note.go':
               'requiere Go 1.26+<span class="dot-sep">·</span>SQLite en Go puro (<code>CGO_ENABLED=0</code>)<span class="dot-sep">·</span><code>git-lfs</code> opcional para LFS y modelos HF',
             'install.note.src':
-              'clona y compila <code>./packrat</code> en local con <code>CGO_ENABLED=0</code><span class="dot-sep">·</span>binarios y Homebrew previstos para <code>v0.1.0</code>',
+              'clona y compila <code>./packrat</code> en local con <code>CGO_ENABLED=0</code>',
             'btn.copy': 'copiar',
             'btn.copied': 'copiado',
             'cap.git':
@@ -1582,6 +1637,7 @@
       // ===== INSTALL METHOD TOGGLE =====
       (() => {
         const COMMANDS = {
+          brew: 'brew install georgebuilds/tap/packrat',
           go: 'CGO_ENABLED=0 go install github.com/georgebuilds/packrat/cmd/packrat@latest',
           src: 'git clone https://github.com/georgebuilds/packrat && cd packrat && CGO_ENABLED=0 go build ./cmd/packrat',
         };
@@ -1590,7 +1646,7 @@
         const noteEl = document.getElementById('install-note');
         if (!tabs.length || !cmdEl || !noteEl) return;
 
-        let active = 'go';
+        let active = 'brew';
 
         function selectInstall(mode, focusTab) {
           if (!COMMANDS[mode]) return;
