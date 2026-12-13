@@ -10,46 +10,107 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  docs:
+    name: Validate README
     runs-on: ubuntu-latest
+    outputs:
+      readme_only: ${{ steps.changes.outputs.readme_only }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - name: Classify the complete change set
+        id: changes
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if bash scripts/ci-readme-only.sh; then
+            echo "readme_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Running the full suite."
+          fi
+
+      - name: Check repository-relative README links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/readme-venv"
+          python="$RUNNER_TEMP/readme-venv/bin/python"
+          echo 'mistune==3.4.0 --hash=sha256:d03cec4c8620f21517a996d82d14f3b59c30d79bda2cc6c56bd32b839f18ce6b' |
+            "$python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin
+          "$python" scripts/check-readme-links.py
+
+  build:
+    needs: docs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.docs.outputs.readme_only != 'true'
+        uses: actions/checkout@v4
+
+      - if: needs.docs.outputs.readme_only != 'true'
+        uses: actions/setup-go@v5
         with:
           go-version: "1.26"
 
       - name: Build
+        if: needs.docs.outputs.readme_only != 'true'
         run: go build ./...
 
       - name: Vet
+        if: needs.docs.outputs.readme_only != 'true'
         run: go vet ./...
 
       - name: Test
+        if: needs.docs.outputs.readme_only != 'true'
         run: go test -race -count=1 -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Upload coverage to Codecov
+        if: needs.docs.outputs.readme_only != 'true'
         uses: codecov/codecov-action@v6
         with:
           files: coverage.txt
           token: ${{ secrets.CODECOV_TOKEN }}
 
+      - name: Require README validation
+        if: always()
+        shell: bash
+        env:
+          DOCS_RESULT: ${{ needs.docs.result }}
+        run: test "$DOCS_RESULT" = success
+
   build-matrix:
+    needs: docs
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - if: needs.docs.outputs.readme_only != 'true'
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - if: needs.docs.outputs.readme_only != 'true'
+        uses: actions/setup-go@v5
         with:
           go-version: "1.26"
 
       - name: Build
+        if: needs.docs.outputs.readme_only != 'true'
         run: go build ./cmd/packrat
 
       - name: Smoke test
+        if: needs.docs.outputs.readme_only != 'true'
         run: |
           ./packrat --version
         shell: bash
+
+      - name: Require README validation
+        if: always()
+        shell: bash
+        env:
+          DOCS_RESULT: ${{ needs.docs.result }}
+        run: test "$DOCS_RESULT" = success
