@@ -103,7 +103,7 @@ func runAdd(args []string) {
 	}
 }
 
-// runSync runs a full sync across all source types, optionally silently.
+// runSync runs a full sync for all source types, optionally silently.
 func runSync(args []string) {
 	fs := flag.NewFlagSet("sync", flag.ExitOnError)
 	quiet := fs.Bool("quiet", false, "suppress all output (for scheduled/cron runs)")
