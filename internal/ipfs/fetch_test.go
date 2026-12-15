@@ -112,3 +112,13 @@ func TestExtractCID(t *testing.T) {
 		}
 	})
 }
+
+func TestDownloadMalformedPercentEscapeCIDDoesNotPanic(t *testing.T) {
+	_, _, err := Download("https://ipfs.io/ipfs/QmFoo%25ZZ", t.TempDir())
+	if err == nil {
+		t.Fatal("expected error for malformed percent-escape CID")
+	}
+	if !strings.Contains(err.Error(), "building local-daemon request") {
+		t.Fatalf("expected local request construction error in %v", err)
+	}
+}
