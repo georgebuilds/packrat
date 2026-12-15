@@ -736,19 +736,23 @@ func (m OSMMapModel) fetchTiles(ctx context.Context) tea.Cmd {
 			x, y := osm.LatLngToTile(lat, lng, zoom)
 
 			cached := tc.GetCachedGrid(zoom, x, y, mapGridSize)
-			hasCached := false
+			allCached := len(cached) > 0
 			for _, row := range cached {
+				if len(row) == 0 {
+					allCached = false
+					break
+				}
 				for _, tile := range row {
-					if tile != nil {
-						hasCached = true
+					if tile == nil {
+						allCached = false
 						break
 					}
 				}
-				if hasCached {
+				if !allCached {
 					break
 				}
 			}
-			if hasCached {
+			if allCached {
 				close(progress)
 				go tc.PreFetch(ctx, zoom, x, y, mapGridSize)
 				return tilesCompleteMsg{content: osm.RenderGrid(cached, w, h, mode)}

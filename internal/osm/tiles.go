@@ -156,15 +156,30 @@ func (tc *TileCache) loadCached(path string) (image.Image, error) {
 }
 
 func (tc *TileCache) saveToCache(path string, img image.Image) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(path)
+	tmp, err := os.CreateTemp(dir, ".tile-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return png.Encode(f, img)
+	tmpPath := tmp.Name()
+	encodeErr := png.Encode(tmp, img)
+	closeErr := tmp.Close()
+	if encodeErr != nil {
+		_ = os.Remove(tmpPath)
+		return encodeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // GetGrid fetches a gridSize×gridSize grid. Cached tiles load instantly in
@@ -178,6 +193,9 @@ func (tc *TileCache) GetGrid(ctx context.Context, z, centerX, centerY, gridSize 
 // are fetched concurrently subject to the rate-limit mutex. The context cancels
 // in-flight fetches so the UI can drop stale work when the user pans/zooms.
 func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, centerY, gridSize int, progress chan<- [2]int) ([][]image.Image, error) {
+	if gridSize <= 0 {
+		return nil, fmt.Errorf("invalid grid size %d: must be positive", gridSize)
+	}
 	style := tc.Style()
 	offset := gridSize / 2
 	grid := make([][]image.Image, gridSize)
@@ -203,9 +221,10 @@ func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, center
 	}
 
 	// First pass: instant cache hits.
-	for dy := -offset; dy <= offset; dy++ {
-		for dx := -offset; dx <= offset; dx++ {
-			r, c := dy+offset, dx+offset
+	for r := 0; r < gridSize; r++ {
+		dy := r - offset
+		for c := 0; c < gridSize; c++ {
+			dx := c - offset
 			cachePath := tc.tilePath(style, z, centerX+dx, centerY+dy)
 			if img, err := tc.loadCached(cachePath); err == nil {
 				grid[r][c] = img
@@ -241,6 +260,9 @@ func (tc *TileCache) GetGridWithProgress(ctx context.Context, z, centerX, center
 
 // PreFetch fetches tiles one ring beyond gridSize in background goroutines.
 func (tc *TileCache) PreFetch(ctx context.Context, z, centerX, centerY, gridSize int) {
+	if gridSize <= 0 {
+		return
+	}
 	outerOffset := gridSize/2 + 1
 	for dy := -outerOffset; dy <= outerOffset; dy++ {
 		for dx := -outerOffset; dx <= outerOffset; dx++ {
@@ -253,19 +275,24 @@ func (tc *TileCache) PreFetch(ctx context.Context, z, centerX, centerY, gridSize
 
 // GetCachedGrid returns only tiles already on disk — no network calls.
 func (tc *TileCache) GetCachedGrid(z, centerX, centerY, gridSize int) [][]image.Image {
+	if gridSize <= 0 {
+		return nil
+	}
 	style := tc.Style()
 	offset := gridSize / 2
 	grid := make([][]image.Image, gridSize)
 
-	for dy := -offset; dy <= offset; dy++ {
+	for r := 0; r < gridSize; r++ {
+		dy := r - offset
 		row := make([]image.Image, gridSize)
-		for dx := -offset; dx <= offset; dx++ {
+		for c := 0; c < gridSize; c++ {
+			dx := c - offset
 			cachePath := tc.tilePath(style, z, centerX+dx, centerY+dy)
 			if img, err := tc.loadCached(cachePath); err == nil {
-				row[dx+offset] = img
+				row[c] = img
 			}
 		}
-		grid[dy+offset] = row
+		grid[r] = row
 	}
 
 	return grid
