@@ -1,6 +1,10 @@
 package scheduler
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,6 +89,13 @@ func TestCronToInterval(t *testing.T) {
 			"30 14 * * 1",
 			"0 9-17 * * 1-5",
 			"@reboot",
+			"10 * * * * /usr/local/bin/packrat sync --quiet",
+			"10 0 * * * /usr/local/bin/packrat sync --quiet",
+			"20 0 * * 0 /usr/local/bin/packrat sync --quiet",
+			"0 */6 * * 1 /usr/local/bin/packrat sync --quiet",
+			"*/6 * * * * /usr/local/bin/packrat sync --quiet",
+			"30 */12 * * * /usr/local/bin/packrat sync --quiet",
+			"0 */12 * * 1-5 /usr/local/bin/packrat sync --quiet",
 		}
 		for _, in := range cases {
 			t.Run(in, func(t *testing.T) {
@@ -140,6 +151,8 @@ func TestIsPackratSyncLine(t *testing.T) {
 		want bool
 	}{
 		{"actual sync entry", "0 * * * * /usr/local/bin/packrat sync --quiet", true},
+		{"quoted sync entry with spaces", "0 * * * * '/Users/alice/My Apps/packrat' sync --quiet", true},
+		{"double-quoted sync entry with spaces", `0 * * * * "/Users/alice/My Apps/packrat" sync --quiet`, true},
 		{"sync entry with leading whitespace", "  0 0 * * * /usr/bin/packrat sync", true},
 		{"comment mentioning packrat", "# remember to run packrat sync nightly", false},
 		{"comment with leading whitespace", "   # packrat sync notes", false},
@@ -208,4 +221,64 @@ func TestFilterPackratLines(t *testing.T) {
 			t.Errorf("filterPackratLines = %#v, want empty", got)
 		}
 	})
+}
+
+func TestScheduledCommandQuoting(t *testing.T) {
+	t.Run("windows quotes executable only", func(t *testing.T) {
+		got := windowsTaskCommand(`C:\Program Files\Packrat\packrat.exe`)
+		want := `"C:\Program Files\Packrat\packrat.exe" sync --quiet`
+		if got != want {
+			t.Fatalf("windowsTaskCommand = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unix leaves safe paths unquoted and shell-quotes spaced paths", func(t *testing.T) {
+		plain := unixCronEntry("0 * * * *", "/usr/local/bin/packrat")
+		if plain != "0 * * * * /usr/local/bin/packrat sync --quiet" {
+			t.Fatalf("plain unixCronEntry = %q", plain)
+		}
+
+		spaced := unixCronEntry("0 */6 * * *", "/Users/alice/My Apps/packrat")
+		wantSpaced := "0 */6 * * * '/Users/alice/My Apps/packrat' sync --quiet"
+		if spaced != wantSpaced {
+			t.Fatalf("spaced unixCronEntry = %q, want %q", spaced, wantSpaced)
+		}
+		if !isPackratSyncLine(spaced) {
+			t.Fatalf("isPackratSyncLine(%q) = false, want true", spaced)
+		}
+		if got := cronToInterval(spaced); got != "6h" {
+			t.Fatalf("cronToInterval(%q) = %q, want 6h", spaced, got)
+		}
+		if rem := filterPackratLines(spaced + "\n"); len(rem) != 0 {
+			t.Fatalf("filterPackratLines did not remove quoted entry: %#v", rem)
+		}
+
+		apostrophe := unixCronEntry("0 0 * * *", "/tmp/alice's tools/packrat")
+		wantApostrophe := `0 0 * * * '/tmp/alice'\''s tools/packrat' sync --quiet`
+		if apostrophe != wantApostrophe {
+			t.Fatalf("apostrophe unixCronEntry = %q, want %q", apostrophe, wantApostrophe)
+		}
+	})
+
+	if runtime.GOOS != "windows" {
+		t.Run("posix sh executes quoted path with space and apostrophe", func(t *testing.T) {
+			binDir := filepath.Join(t.TempDir(), "my 'tools'")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			binPath := filepath.Join(binDir, "packrat")
+			if err := os.WriteFile(binPath, []byte("#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			entry := unixCronEntry("0 * * * *", binPath)
+			cmdStr := strings.TrimPrefix(entry, "0 * * * * ")
+			out, err := exec.Command("/bin/sh", "-c", cmdStr).CombinedOutput()
+			if err != nil {
+				t.Fatalf("/bin/sh -c %q failed: %v (%s)", cmdStr, err, out)
+			}
+			if string(out) != "sync|--quiet" {
+				t.Fatalf("got %q, want %q", string(out), "sync|--quiet")
+			}
+		})
+	}
 }

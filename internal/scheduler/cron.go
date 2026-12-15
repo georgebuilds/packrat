@@ -124,7 +124,7 @@ func enableUnix(interval string) error {
 		return fmt.Errorf("failed to find packrat executable: %w", err)
 	}
 
-	entry := fmt.Sprintf("%s %s sync --quiet", cronExpr, packratPath)
+	entry := unixCronEntry(cronExpr, packratPath)
 
 	existing, err := readCrontab()
 	if err != nil {
@@ -176,7 +176,7 @@ func enableWindows(interval string) error {
 
 	cmd := exec.Command("schtasks", "/create",
 		"/tn", "Packrat-Sync",
-		"/tr", fmt.Sprintf(`"%s sync --quiet"`, packratPath),
+		"/tr", windowsTaskCommand(packratPath),
 		"/sc", scheduleType,
 		"/mo", modifier,
 		"/f",
@@ -228,10 +228,45 @@ func disableWindows() error {
 // isPackratSyncLine reports whether a crontab line is a packrat sync schedule
 // entry (as opposed to e.g. an unrelated comment merely mentioning packrat).
 func isPackratSyncLine(line string) bool {
-	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return false
 	}
-	return strings.Contains(line, "packrat sync")
+	return strings.Contains(trimmed, "packrat sync") ||
+		strings.Contains(trimmed, "packrat' sync") ||
+		strings.Contains(trimmed, `packrat" sync`)
+}
+
+func isSafeUnquotedShellChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '_' || r == '.' || r == '/' || r == '-' || r == '+' || r == ':'
+}
+
+func shellQuotePath(path string) string {
+	if path == "" {
+		return "''"
+	}
+	needsQuote := false
+	for _, r := range path {
+		if !isSafeUnquotedShellChar(r) {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+func unixCronEntry(cronExpr, packratPath string) string {
+	return fmt.Sprintf("%s %s sync --quiet", cronExpr, shellQuotePath(packratPath))
+}
+
+func windowsTaskCommand(packratPath string) string {
+	return fmt.Sprintf(`"%s" sync --quiet`, packratPath)
 }
 
 // filterPackratLines removes any existing packrat-sync entries from a crontab
@@ -269,16 +304,20 @@ func intervalToCron(interval string) (string, error) {
 }
 
 func cronToInterval(cronLine string) string {
-	switch {
-	case strings.Contains(cronLine, "*/6"):
-		return "6h"
-	case strings.Contains(cronLine, "*/12"):
-		return "12h"
-	case strings.Contains(cronLine, "0 * * * *"):
+	fields := strings.Fields(cronLine)
+	if len(fields) < 5 {
+		return "custom"
+	}
+	switch strings.Join(fields[:5], " ") {
+	case "0 * * * *":
 		return "hourly"
-	case strings.Contains(cronLine, "0 0 * * *"):
+	case "0 */6 * * *":
+		return "6h"
+	case "0 */12 * * *":
+		return "12h"
+	case "0 0 * * *":
 		return "daily"
-	case strings.Contains(cronLine, "0 0 * * 0"):
+	case "0 0 * * 0":
 		return "weekly"
 	default:
 		return "custom"
