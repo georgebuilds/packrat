@@ -55,6 +55,9 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(manifest.Settings.StorageBase) == "" {
+		return nil, fmt.Errorf("manifest %s: settings.storage_base is not set", manifestPath)
+	}
 
 	var results []SyncResult
 	for _, page := range manifest.WikiPages {

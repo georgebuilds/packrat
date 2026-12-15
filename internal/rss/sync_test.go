@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/georgebuilds/packrat/internal/config"
@@ -80,5 +81,28 @@ func TestLegacyUnlinkedItemMigratesWithoutDuplicate(t *testing.T) {
 	var guid string
 	if err := db.QueryRow("SELECT guid FROM items WHERE content_file = 'old.html'").Scan(&guid); err != nil || guid == "" {
 		t.Fatalf("legacy file not preserved and rekeyed: guid=%q err=%v", guid, err)
+	}
+}
+
+func TestSyncRejectsEmptyStorageBase(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	manifestPath := filepath.Join(t.TempDir(), "packrat.toml")
+	m := &config.Manifest{
+		Feeds: []config.Feed{
+			{URL: ":", Name: "Example", Enabled: true},
+		},
+	}
+	if err := config.WriteManifest(manifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Sync(manifestPath)
+	if err == nil || !strings.Contains(err.Error(), "storage_base") {
+		t.Fatalf("Sync() error = %v, want storage_base validation error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cwd, "feeds")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no feeds directory in cwd, stat err = %v", statErr)
 	}
 }

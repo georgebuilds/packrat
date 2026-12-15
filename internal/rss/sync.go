@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/georgebuilds/packrat/internal/config"
@@ -47,6 +48,9 @@ func Sync(manifestPath string) ([]SyncResult, error) {
 	manifest, err := config.LoadManifest(manifestPath)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(manifest.Settings.StorageBase) == "" {
+		return nil, fmt.Errorf("manifest %s: settings.storage_base is not set", manifestPath)
 	}
 
 	fp := gofeed.NewParser()
