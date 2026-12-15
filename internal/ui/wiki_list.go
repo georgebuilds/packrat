@@ -106,6 +106,20 @@ func newWikiListModel(manifestPath string) wikiListModel {
 	}
 }
 
+func (m wikiListModel) withDimensions(width, height int) wikiListModel {
+	if width > 0 {
+		m.width = width
+		vpW := wikiViewportW(width)
+		m.searchInput.Width = vpW
+		m.articleViewport.Width = vpW
+	}
+	if height > 0 {
+		m.height = height
+		m.articleViewport.Height = wikiViewportH(height)
+	}
+	return m
+}
+
 func (m wikiListModel) Init() tea.Cmd {
 	return nil
 }
@@ -113,15 +127,10 @@ func (m wikiListModel) Init() tea.Cmd {
 func (m wikiListModel) Update(msg tea.Msg) (wikiListModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		vpW := wikiViewportW(msg.Width)
-		m.searchInput.Width = vpW
 		// Always resize the viewport, not just when an article is shown —
 		// otherwise resizing while reading later (after navigating away and
 		// back) leaves the viewport at its initial 80×20 dimensions.
-		m.articleViewport.Width = vpW
-		m.articleViewport.Height = wikiViewportH(msg.Height)
+		m = m.withDimensions(msg.Width, msg.Height)
 		return m, nil
 
 	case searchResultsMsg:
