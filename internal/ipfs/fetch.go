@@ -305,8 +305,9 @@ func fetchContent(cid string) (io.ReadCloser, string, error) {
 
 	var localErrMsg string
 	localURL := fmt.Sprintf("%s/ipfs/%s", localDaemonGateway, cid)
-	localReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, localURL, nil)
-	if resp, err := httpClient.Do(localReq); err == nil {
+	if localReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, localURL, nil); reqErr != nil {
+		localErrMsg = fmt.Sprintf("building local-daemon request: %v", reqErr)
+	} else if resp, err := httpClient.Do(localReq); err == nil {
 		if resp.StatusCode == http.StatusOK {
 			return resp.Body, "local", nil
 		}

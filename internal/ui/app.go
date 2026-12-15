@@ -469,7 +469,7 @@ func (m model) routeSearchResult(r SearchResult) (tea.Model, tea.Cmd) {
 		// the repo list (where they're configured alongside).
 		m.state = stateRepoList
 	case searchKindWiki:
-		m.wikiList = newWikiListModel(m.manifestPath)
+		m.wikiList = newWikiListModel(m.manifestPath).withDimensions(m.width, m.height)
 		m.wikiList.cursor = r.Index
 		m.state = stateWikiList
 	case searchKindRSS:
@@ -657,7 +657,7 @@ func (m model) activateMenu(idx int) (tea.Model, tea.Cmd) {
 		m.state = stateHFList
 		return m, m.hfList.Init()
 	case menuItemWiki:
-		m.wikiList = newWikiListModel(m.manifestPath)
+		m.wikiList = newWikiListModel(m.manifestPath).withDimensions(m.width, m.height)
 		m.state = stateWikiList
 	case menuItemRSS:
 		m.rssList = newRSSListModel(m.manifestPath)
@@ -776,9 +776,19 @@ func (m model) updateWikiList(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.wikiList, cmd = m.wikiList.Update(msg)
 
+	if saved, ok := msg.(wikiPageSavedMsg); ok && saved.err == nil {
+		if mf, err := config.LoadManifest(m.manifestPath); err == nil {
+			m.manifest = mf
+		}
+	}
+
 	if m.wikiList.back {
 		m.wikiList.back = false
 		m.state = stateMenu
+		// Refresh manifest snapshot so menu counts and search reflect any adds.
+		if mf, err := config.LoadManifest(m.manifestPath); err == nil {
+			m.manifest = mf
+		}
 		return m, nil
 	}
 

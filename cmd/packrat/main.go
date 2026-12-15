@@ -129,6 +129,9 @@ func runSync(args []string) {
 		fmt.Fprintf(os.Stderr, "git sync error: %v\n", err)
 		exitCode = 1
 	} else if gitSum != nil && gitSum.HasErrors() {
+		for _, result := range gitSum.Failed() {
+			fmt.Fprintf(os.Stderr, "git sync error: %v\n", result.Error)
+		}
 		exitCode = 1
 	}
 

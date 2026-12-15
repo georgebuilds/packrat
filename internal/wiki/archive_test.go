@@ -4,8 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/georgebuilds/packrat/internal/config"
 )
 
 func TestChangedSnapshotUsesOneResponse(t *testing.T) {
@@ -37,4 +42,27 @@ func TestChangedSnapshotUsesOneResponse(t *testing.T) {
 		t.Fatalf("unchanged response: metadata=%+v action=%q requests=%d err=%v", meta, action, requests.Load(), err)
 	}
 
+}
+
+func TestSyncRejectsEmptyStorageBase(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	manifestPath := filepath.Join(t.TempDir(), "packrat.toml")
+	m := &config.Manifest{
+		WikiPages: []config.WikiPage{
+			{URL: ":", Name: "Go", Enabled: true},
+		},
+	}
+	if err := config.WriteManifest(manifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Sync(manifestPath)
+	if err == nil || !strings.Contains(err.Error(), "storage_base") {
+		t.Fatalf("Sync() error = %v, want storage_base validation error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cwd, "wikipedia")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no wikipedia directory in cwd, stat err = %v", statErr)
+	}
 }

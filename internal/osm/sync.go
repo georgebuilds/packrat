@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/storage"
@@ -14,6 +15,9 @@ func Sync(manifestPath string) ([]DownloadResult, error) {
 	manifest, err := config.LoadManifest(manifestPath)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(manifest.Settings.StorageBase) == "" {
+		return nil, fmt.Errorf("manifest %s: settings.storage_base is not set", manifestPath)
 	}
 
 	var results []DownloadResult
