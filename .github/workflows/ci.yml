@@ -16,7 +16,7 @@ jobs:
     outputs:
       readme_only: ${{ steps.changes.outputs.readme_only }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -48,10 +48,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - if: needs.docs.outputs.readme_only != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - if: needs.docs.outputs.readme_only != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
 
@@ -69,7 +69,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: needs.docs.outputs.readme_only != 'true'
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           files: coverage.txt
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -91,10 +91,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - if: needs.docs.outputs.readme_only != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - if: needs.docs.outputs.readme_only != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
 
