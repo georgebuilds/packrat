@@ -261,27 +261,13 @@ func (m model) contentW() int {
 
 // frame wraps content in a full-screen bordered panel.
 // The panel fills the terminal leaving one row at the bottom for the hint bar.
-//
-// lipgloss Width/Height set the box dimensions (content + padding, excl border).
-// Outer width  = Width + 2  → set Width  = termW - 2
-// Outer height = Height + 2 → set Height = termH - 1 - 2 = termH - 3
 func (m model) frame(content string) string {
-	w := m.termW()
-	h := m.termH()
-	boxW := w - 2
-	boxH := h - 3 // 1 hint row + 2 border rows
-	if boxW < 10 {
-		boxW = 10
-	}
-	if boxH < 3 {
-		boxH = 3
-	}
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(colorBorder)).
 		Padding(1, 3).
-		Width(boxW).
-		Height(boxH).
+		Width(max(12, m.termW())).
+		Height(max(5, m.termH()-1)).
 		Render(content)
 }
 
@@ -1121,12 +1107,10 @@ func (m model) viewScheduleSetup() string {
 
 // --- Main Menu ---
 
-// menuCardW / menuCardH are the per-card dimensions (lipgloss content size,
-// excluding border). 24×7 fits a chunky emoji, label, and "{n} {noun}" line
-// with breathing whitespace top + bottom.
+// menuCardW and menuCardH include the borders.
 const (
-	menuCardW = 24
-	menuCardH = 7
+	menuCardW = 26
+	menuCardH = 9
 )
 
 func (m model) viewMenu() string {
@@ -1199,8 +1183,8 @@ func renderMenuCard(emoji, label, subtitle string, selected bool) string {
 		"",
 		menuCardEmoji.Render(emoji),
 		"",
-		labelStyle.Render(truncRunes(label, menuCardW-2)),
-		menuCardSubtitle.Render(truncRunes(subtitle, menuCardW-2)),
+		labelStyle.Render(truncRunes(label, menuCardW-4)),
+		menuCardSubtitle.Render(truncRunes(subtitle, menuCardW-4)),
 	)
 	return menuCardStyle(selected, menuCardW, menuCardH).Render(body)
 }
@@ -1208,12 +1192,6 @@ func renderMenuCard(emoji, label, subtitle string, selected bool) string {
 // renderSettingsCard renders the lower-profile settings card spanning the
 // available content width. emoji + label sit inline.
 func renderSettingsCard(cw int, selected bool) string {
-	// The card's outer width (border included) shouldn't exceed cw. lipgloss
-	// Width sets content width, with a 2-cell border overhead — subtract it.
-	w := cw - 2
-	if w < menuCardW {
-		w = menuCardW
-	}
 	labelStyle := menuCardLabelNormal
 	if selected {
 		labelStyle = menuCardLabelSelected
@@ -1227,20 +1205,18 @@ func renderSettingsCard(cw int, selected bool) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(border).
 		Padding(0, 2).
-		Width(w).
+		Width(max(cw, menuCardW)).
 		Render(body)
 }
 
 // layoutMenuGrid arranges the source cards into a responsive grid. Breakpoints
-// are computed from each card's outer width (content width + 2-cell border).
-// A 1-cell horizontal gap is reserved between cards in a row.
+// are computed from each card's outer width and the gaps between cards.
 func layoutMenuGrid(cards []string, cw int) string {
 	const gap = 2 // horizontal gap between cards (cells)
-	cardOuter := menuCardW + 2
 
 	fitsRow := func(n int) bool {
 		// n cards + (n-1) gap cells must fit in cw.
-		return cw >= n*cardOuter+(n-1)*gap
+		return cw >= n*menuCardW+(n-1)*gap
 	}
 
 	gapStr := strings.Repeat(" ", gap)

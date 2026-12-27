@@ -559,9 +559,9 @@ func (m OSMMapModel) viewLoading() string {
 
 // renderSearchPanel renders a centered floating results panel.
 func (m OSMMapModel) renderSearchPanel() string {
-	panelWidth := 64
-	if m.width > 0 && m.width < panelWidth+4 {
-		panelWidth = m.width - 4
+	panelWidth := 66
+	if m.width > 0 {
+		panelWidth = max(8, min(panelWidth, m.width-2))
 	}
 
 	header := lipgloss.NewStyle().
@@ -581,7 +581,7 @@ func (m OSMMapModel) renderSearchPanel() string {
 			coordStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244")).PaddingLeft(4)
 		}
 
-		maxNameLen := panelWidth - 6
+		maxNameLen := panelWidth - 8
 		name := truncRunes(result.Name, maxNameLen)
 
 		rows = append(rows,

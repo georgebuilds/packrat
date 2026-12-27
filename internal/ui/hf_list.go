@@ -463,13 +463,12 @@ func (m hfListModel) viewAddError() string {
 func (m hfListModel) viewConfirm() string {
 	target := emojiHF + "  " + m.pendingOwner + "/" + m.pendingName
 
-	bodyW := 46 // panel content width — fits typical 80-col terminals comfortably
-	if cw := m.width - 12; cw > 0 && cw < bodyW {
-		bodyW = cw
+	cw := fallbackWidth - 8
+	if m.width > 0 {
+		cw = m.width - 8
 	}
-	if bodyW < 30 {
-		bodyW = 30
-	}
+	frameW := hfPanelStyle.GetHorizontalFrameSize()
+	bodyW := max(30, min(46, cw-frameW))
 
 	files := len(m.pendingFiles)
 	sizeStr := formatBytes(m.pendingBytes)
@@ -506,14 +505,9 @@ func (m hfListModel) viewConfirm() string {
 	}
 
 	border := lipgloss.LightDark(!m.lightBackground)(lipgloss.Color(colorBorder), lipgloss.Color(colorAmber))
-	panel := hfPanelStyle.BorderForeground(border).Width(bodyW + 2).Render(strings.Join(rows, "\n"))
-
-	// Centre the panel inside the available content width.
-	cw := m.width - 8
-	if cw < bodyW+4 {
-		cw = bodyW + 4
-	}
-	return lipgloss.PlaceHorizontal(cw, lipgloss.Center, panel)
+	panelW := bodyW + frameW
+	panel := hfPanelStyle.BorderForeground(border).Width(panelW).Render(strings.Join(rows, "\n"))
+	return lipgloss.PlaceHorizontal(max(cw, panelW), lipgloss.Center, panel)
 }
 
 // hfRow renders a single label/value line inside the confirmation panel,

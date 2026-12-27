@@ -14,6 +14,11 @@ import (
 )
 
 func TestMenuNavigationAndResize(t *testing.T) {
+	card := renderMenuCard(emojiRepos, "Repositories", "1 mirrored", true)
+	if w, h := lipgloss.Size(card); w != 26 || h != 9 {
+		t.Fatalf("menu card size = %dx%d, want 26x9", w, h)
+	}
+
 	m := initialModel(false)
 	m.manifestPath = "packrat.toml"
 	for _, width := range []int{110, 60} {
