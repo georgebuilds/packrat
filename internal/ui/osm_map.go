@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/georgebuilds/packrat/internal/osm"
 )
@@ -142,11 +142,10 @@ func (m OSMMapModel) startFetch() (OSMMapModel, tea.Cmd) {
 func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height - 10
+		m = m.WithDimensions(msg.Width, msg.Height)
 		return m.startFetch()
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch m.mode {
 		case modeSearch:
 			return m.updateSearch(msg)
@@ -210,10 +209,18 @@ func (m OSMMapModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	return m, nil
+	return m.updateSearchInput(msg)
 }
 
-func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m OSMMapModel) updateSearchInput(msg tea.Msg) (OSMMapModel, tea.Cmd) {
+	var cmd tea.Cmd
+	if (m.mode == modeSearch && !m.searching) || (m.mode == modeRegionLookup && !m.regionLoading) {
+		m.searchInput, cmd = m.searchInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m OSMMapModel) updatePanDraw(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "esc":
 		if m.mode == modeDraw {
@@ -269,7 +276,7 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.startFetch()
 
-	case " ":
+	case "space":
 		if m.mode == modePan {
 			m.mode = modeDraw
 			m.dragStart = &osm.LatLng{Lat: m.centerLat, Lng: m.centerLng}
@@ -290,17 +297,17 @@ func (m OSMMapModel) updatePanDraw(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		if m.Selection != nil {
-			return m.openRegionLookup(), nil
+			return m.openRegionLookup()
 		}
 		return m, nil
 
 	case "g":
-		return m.openRegionLookup(), nil
+		return m.openRegionLookup()
 
 	case "/":
 		m.mode = modeSearch
-		m.searchInput.Focus()
-		return m, nil
+		cmd := m.searchInput.Focus()
+		return m, cmd
 
 	case "1":
 		m.colorMode = osm.ColorOriginal
@@ -322,7 +329,7 @@ type regionLookupMsg struct {
 	err     error
 }
 
-func (m OSMMapModel) openRegionLookup() OSMMapModel {
+func (m OSMMapModel) openRegionLookup() (OSMMapModel, tea.Cmd) {
 	m.regionRequest++
 	m.mode = modeRegionLookup
 	m.Region = nil
@@ -330,11 +337,11 @@ func (m OSMMapModel) openRegionLookup() OSMMapModel {
 	m.regionMessage = ""
 	m.searchInput.Placeholder = "Region name, e.g. Oklahoma"
 	m.searchInput.Reset()
-	m.searchInput.Focus()
-	return m
+	cmd := m.searchInput.Focus()
+	return m, cmd
 }
 
-func (m OSMMapModel) updateRegionLookup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m OSMMapModel) updateRegionLookup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.mode = modePan
@@ -342,6 +349,7 @@ func (m OSMMapModel) updateRegionLookup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.Selection = nil
 		m.dragStart = nil
 		m.searchInput.Placeholder = "Search for a place..."
+		m.searchInput.Blur()
 		return m, nil
 	case "enter":
 		if m.mode == modeRegionConfirm {
@@ -365,16 +373,11 @@ func (m OSMMapModel) updateRegionLookup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return regionLookupMsg{request: request, region: region, err: err}
 		}
 	default:
-		if m.mode == modeRegionLookup && !m.regionLoading {
-			var cmd tea.Cmd
-			m.searchInput, cmd = m.searchInput.Update(msg)
-			return m, cmd
-		}
+		return m.updateSearchInput(msg)
 	}
-	return m, nil
 }
 
-func (m OSMMapModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m OSMMapModel) updateSearch(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		query := m.searchInput.Value()
@@ -384,15 +387,14 @@ func (m OSMMapModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.mode = modePan
 		m.searchInput.Reset()
+		m.searchInput.Blur()
 		return m, nil
 	default:
-		var cmd tea.Cmd
-		m.searchInput, cmd = m.searchInput.Update(msg)
-		return m, cmd
+		return m.updateSearchInput(msg)
 	}
 }
 
-func (m OSMMapModel) updateSearchResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m OSMMapModel) updateSearchResults(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "up", "k":
 		if m.searchCursor > 0 {
@@ -417,7 +419,11 @@ func (m OSMMapModel) updateSearchResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m OSMMapModel) View() string {
+func (m OSMMapModel) View() tea.View {
+	return tea.NewView(m.viewContent())
+}
+
+func (m OSMMapModel) viewContent() string {
 	if m.mode == modeRegionLookup {
 		guidance := "Choose a downloadable Geofabrik region by name."
 		if m.Selection != nil {
@@ -553,9 +559,9 @@ func (m OSMMapModel) viewLoading() string {
 
 // renderSearchPanel renders a centered floating results panel.
 func (m OSMMapModel) renderSearchPanel() string {
-	panelWidth := 64
-	if m.width > 0 && m.width < panelWidth+4 {
-		panelWidth = m.width - 4
+	panelWidth := 66
+	if m.width > 0 {
+		panelWidth = max(8, min(panelWidth, m.width-2))
 	}
 
 	header := lipgloss.NewStyle().
@@ -575,7 +581,7 @@ func (m OSMMapModel) renderSearchPanel() string {
 			coordStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244")).PaddingLeft(4)
 		}
 
-		maxNameLen := panelWidth - 6
+		maxNameLen := panelWidth - 8
 		name := truncRunes(result.Name, maxNameLen)
 
 		rows = append(rows,

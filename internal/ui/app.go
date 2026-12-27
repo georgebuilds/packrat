@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/scheduler"
@@ -127,8 +127,9 @@ func buildSuggestions() []suggestion {
 
 type model struct {
 	// terminal dimensions
-	width  int
-	height int
+	width           int
+	height          int
+	lightBackground bool
 
 	// wizard
 	state       appState
@@ -191,7 +192,7 @@ func initialModel(runWizard bool) model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter storage path…"
 	ti.CharLimit = 256
-	ti.Width = fallbackWidth - 10
+	ti.SetWidth(fallbackWidth - 10)
 
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
@@ -200,12 +201,12 @@ func initialModel(runWizard bool) model {
 	urlInput := textinput.New()
 	urlInput.Placeholder = "https://github.com/owner/repo"
 	urlInput.CharLimit = 512
-	urlInput.Width = fallbackWidth - 10
+	urlInput.SetWidth(fallbackWidth - 10)
 
 	branchInput := textinput.New()
 	branchInput.Placeholder = "main, develop  (blank = all)"
 	branchInput.CharLimit = 256
-	branchInput.Width = fallbackWidth - 10
+	branchInput.SetWidth(fallbackWidth - 10)
 
 	if suggs[0].path != "" {
 		ti.SetValue(suggs[0].path)
@@ -260,27 +261,13 @@ func (m model) contentW() int {
 
 // frame wraps content in a full-screen bordered panel.
 // The panel fills the terminal leaving one row at the bottom for the hint bar.
-//
-// lipgloss Width/Height set the box dimensions (content + padding, excl border).
-// Outer width  = Width + 2  → set Width  = termW - 2
-// Outer height = Height + 2 → set Height = termH - 1 - 2 = termH - 3
 func (m model) frame(content string) string {
-	w := m.termW()
-	h := m.termH()
-	boxW := w - 2
-	boxH := h - 3 // 1 hint row + 2 border rows
-	if boxW < 10 {
-		boxW = 10
-	}
-	if boxH < 3 {
-		boxH = 3
-	}
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(colorBorder)).
 		Padding(1, 3).
-		Width(boxW).
-		Height(boxH).
+		Width(max(12, m.termW())).
+		Height(max(5, m.termH()-1)).
 		Render(content)
 }
 
@@ -289,10 +276,7 @@ func (m model) frame(content string) string {
 // ---------------------------------------------------------------------------
 
 func (m model) Init() tea.Cmd {
-	if m.state == statePathSelect {
-		return textinput.Blink
-	}
-	return nil
+	return tea.RequestBackgroundColor
 }
 
 // ---------------------------------------------------------------------------
@@ -300,7 +284,7 @@ func (m model) Init() tea.Cmd {
 // ---------------------------------------------------------------------------
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "ctrl+c" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
 		return m, tea.Quit
 	}
 
@@ -312,9 +296,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if inputW < 10 {
 			inputW = 10
 		}
-		m.pathInput.Width = inputW
-		m.addInputs[fieldURL].Width = inputW
-		m.addInputs[fieldBranches].Width = inputW
+		m.pathInput.SetWidth(inputW)
+		m.addInputs[fieldURL].SetWidth(inputW)
+		m.addInputs[fieldBranches].SetWidth(inputW)
 		if m.state == stateOSMMap {
 			updated, cmd := m.osmMap.Update(sz)
 			if newMap, ok := updated.(OSMMapModel); ok {
@@ -331,7 +315,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if tick, ok := msg.(spinner.TickMsg); ok {
+	if tick, ok := msg.(spinner.TickMsg); ok && m.state != stateHFList {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(tick)
 		return m, cmd
@@ -339,11 +323,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Async results.
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.lightBackground = !msg.IsDark()
+		m.hfList.lightBackground = m.lightBackground
+		return m, nil
+
 	case validatedMsg:
 		if msg.err != nil {
 			m.state = statePathSelect
 			m.errMsg = msg.err.Error()
-			return m, textinput.Blink
+			cmd := m.pathInput.Focus()
+			return m, cmd
 		}
 		m.storagePath = msg.resolvedPath
 		return m, finalizeSetup(msg.resolvedPath)
@@ -352,7 +342,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.state = statePathSelect
 			m.errMsg = msg.err.Error()
-			return m, textinput.Blink
+			cmd := m.pathInput.Focus()
+			return m, cmd
 		}
 		m.manifestPath = msg.manifestPath
 		m.state = stateSuccess
@@ -424,7 +415,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stateOSMMap:
 		return m.updateOSMMap(msg)
 	case stateSettings:
-		if key, ok := msg.(tea.KeyMsg); ok && key.String() == "esc" {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "esc" {
 			m.state = stateMenu
 			return m, nil
 		}
@@ -438,7 +429,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "esc":
 			m.state = m.searchReturn
@@ -483,9 +474,8 @@ func (m model) routeSearchResult(r SearchResult) (tea.Model, tea.Cmd) {
 		m.state = stateMenu
 		m.menuMessage = "OSM region: " + r.Name
 	case searchKindHF:
-		m.hfList = newHFListModel(m.manifestPath)
-		m.hfList.width = m.width
-		m.hfList.height = m.height
+		m.hfList = newHFListModel(m.manifestPath).withDimensions(m.width, m.height)
+		m.hfList.lightBackground = m.lightBackground
 		m.hfList.cursor = r.Index
 		m.state = stateHFList
 	default:
@@ -495,16 +485,16 @@ func (m model) routeSearchResult(r SearchResult) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateWelcome(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "enter" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "enter" {
 		m.state = statePathSelect
-		m.pathInput.Focus()
-		return m, textinput.Blink
+		cmd := m.pathInput.Focus()
+		return m, cmd
 	}
 	return m, nil
 }
 
 func (m model) updatePathSelect(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, isKey := msg.(tea.KeyMsg)
+	key, isKey := msg.(tea.KeyPressMsg)
 	if isKey {
 		switch key.String() {
 		case "enter":
@@ -547,7 +537,7 @@ func (m model) updatePathSelect(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateSuccess(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "enter" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "enter" {
 		m.scheduleCursor = 0
 		m.state = stateScheduleSetup
 		return m, nil
@@ -556,7 +546,7 @@ func (m model) updateSuccess(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateScheduleSetup(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -572,7 +562,7 @@ func (m model) updateScheduleSetup(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.scheduleCursor < len(options)-1 {
 			m.scheduleCursor++
 		}
-	case "enter", " ":
+	case "enter", "space":
 		var err error
 		switch m.scheduleCursor {
 		case 1:
@@ -593,7 +583,7 @@ func (m model) updateScheduleSetup(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -610,7 +600,7 @@ func (m model) updateMenu(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.menuIdx < menuItemCount-1 {
 			m.menuIdx++
 		}
-	case "enter", " ":
+	case "enter", "space":
 		return m.activateMenu(m.menuIdx)
 	case "r", "1":
 		return m.activateMenu(menuItemRepos)
@@ -651,9 +641,8 @@ func (m model) activateMenu(idx int) (tea.Model, tea.Cmd) {
 	case menuItemRepos:
 		m.state = stateRepoList
 	case menuItemHF:
-		m.hfList = newHFListModel(m.manifestPath)
-		m.hfList.width = m.width
-		m.hfList.height = m.height
+		m.hfList = newHFListModel(m.manifestPath).withDimensions(m.width, m.height)
+		m.hfList.lightBackground = m.lightBackground
 		m.state = stateHFList
 		return m, m.hfList.Init()
 	case menuItemWiki:
@@ -684,7 +673,8 @@ func (m model) openSearch(returnTo appState) (tea.Model, tea.Cmd) {
 	m.searchReturn = returnTo
 	m.search = NewSearchModel(m.manifest)
 	m.state = stateSearch
-	return m, m.search.Init()
+	cmd := m.search.input.Focus()
+	return m, cmd
 }
 
 func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -716,7 +706,7 @@ func (m model) updateOSMMap(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -733,15 +723,12 @@ func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateMenu
 	case "a":
 		m.errMsg = ""
-		m.addFocus = fieldURL
 		m.addLFS = false
 		m.addEnabled = true
 		m.addInputs[fieldURL].SetValue("")
 		m.addInputs[fieldBranches].SetValue("")
-		m.addInputs[fieldURL].Focus()
-		m.addInputs[fieldBranches].Blur()
 		m.state = stateAddRepo
-		return m, textinput.Blink
+		return m.focusAddField(fieldURL)
 	case "e":
 		m.state = stateWorking
 		return m, openEditor(m.manifestPath)
@@ -764,7 +751,7 @@ func (m model) updateRepoList(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateWikiList(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && m.wikiList.mode == wikiModeList {
+	if key, ok := msg.(tea.KeyPressMsg); ok && m.wikiList.mode == wikiModeList {
 		switch key.String() {
 		case "q":
 			return m, tea.Quit
@@ -800,7 +787,7 @@ func (m model) updateWikiList(msg tea.Msg) (tea.Model, tea.Cmd) {
 // sync) only while the nested model is in its non-input mode so they don't
 // hijack the textinput in the add-flow.
 func (m model) updateHFList(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && m.hfList.mode == hfModeList {
+	if key, ok := msg.(tea.KeyPressMsg); ok && m.hfList.mode == hfModeList {
 		switch key.String() {
 		case "q":
 			return m, tea.Quit
@@ -829,7 +816,7 @@ func (m model) updateHFList(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateRSSList(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -855,54 +842,27 @@ func (m model) updateRSSList(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateAddRepo(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
-		if m.addFocus < fieldLFS {
-			var cmd tea.Cmd
-			m.addInputs[m.addFocus], cmd = m.addInputs[m.addFocus].Update(msg)
-			return m, cmd
-		}
-		return m, nil
-	}
-
-	switch key.String() {
-	case "esc":
-		m.state = stateRepoList
-		m.errMsg = ""
-		return m, nil
-
-	case "enter":
-		if m.addFocus < fieldLFS {
-			m.addInputs[m.addFocus].Blur()
-			m.addFocus++
+	if key, ok := msg.(tea.KeyPressMsg); ok {
+		switch key.String() {
+		case "esc":
+			m.state = stateRepoList
+			m.errMsg = ""
+			return m, nil
+		case "enter":
 			if m.addFocus < fieldLFS {
-				m.addInputs[m.addFocus].Focus()
+				return m.focusAddField(m.addFocus + 1)
 			}
-			return m, textinput.Blink
+			return m, m.saveRepo()
+		case "tab", "down":
+			return m.focusAddField((m.addFocus + 1) % fieldCount)
+		case "shift+tab", "up":
+			return m.focusAddField((m.addFocus - 1 + fieldCount) % fieldCount)
+		case "space":
+			if m.addFocus == fieldLFS {
+				m.addLFS = !m.addLFS
+				return m, nil
+			}
 		}
-		return m, m.saveRepo()
-
-	case "tab", "down":
-		m.addInputs[m.addFocus].Blur()
-		m.addFocus = (m.addFocus + 1) % fieldCount
-		if m.addFocus < fieldLFS {
-			m.addInputs[m.addFocus].Focus()
-		}
-		return m, textinput.Blink
-
-	case "shift+tab", "up":
-		m.addInputs[m.addFocus].Blur()
-		m.addFocus = (m.addFocus - 1 + fieldCount) % fieldCount
-		if m.addFocus < fieldLFS {
-			m.addInputs[m.addFocus].Focus()
-		}
-		return m, textinput.Blink
-
-	case " ":
-		if m.addFocus == fieldLFS {
-			m.addLFS = !m.addLFS
-		}
-		return m, nil
 	}
 
 	if m.addFocus < fieldLFS {
@@ -913,8 +873,20 @@ func (m model) updateAddRepo(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m model) focusAddField(field int) (model, tea.Cmd) {
+	if m.addFocus < fieldLFS {
+		m.addInputs[m.addFocus].Blur()
+	}
+	m.addFocus = field
+	var cmd tea.Cmd
+	if field < fieldLFS {
+		cmd = m.addInputs[field].Focus()
+	}
+	return m, cmd
+}
+
 func (m model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -934,7 +906,13 @@ func (m model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 // View
 // ---------------------------------------------------------------------------
 
-func (m model) View() string {
+func (m model) View() tea.View {
+	view := tea.NewView(m.viewContent())
+	view.AltScreen = true
+	return view
+}
+
+func (m model) viewContent() string {
 	switch m.state {
 	case stateWelcome:
 		return m.viewWelcome()
@@ -959,7 +937,7 @@ func (m model) View() string {
 	case stateSync:
 		return m.viewSync()
 	case stateOSMMap:
-		return m.osmMap.View()
+		return m.osmMap.View().Content
 	case stateScheduleSetup:
 		return m.viewScheduleSetup()
 	case stateSettings:
@@ -1129,12 +1107,10 @@ func (m model) viewScheduleSetup() string {
 
 // --- Main Menu ---
 
-// menuCardW / menuCardH are the per-card dimensions (lipgloss content size,
-// excluding border). 24×7 fits a chunky emoji, label, and "{n} {noun}" line
-// with breathing whitespace top + bottom.
+// menuCardW and menuCardH include the borders.
 const (
-	menuCardW = 24
-	menuCardH = 7
+	menuCardW = 26
+	menuCardH = 9
 )
 
 func (m model) viewMenu() string {
@@ -1207,8 +1183,8 @@ func renderMenuCard(emoji, label, subtitle string, selected bool) string {
 		"",
 		menuCardEmoji.Render(emoji),
 		"",
-		labelStyle.Render(truncRunes(label, menuCardW-2)),
-		menuCardSubtitle.Render(truncRunes(subtitle, menuCardW-2)),
+		labelStyle.Render(truncRunes(label, menuCardW-4)),
+		menuCardSubtitle.Render(truncRunes(subtitle, menuCardW-4)),
 	)
 	return menuCardStyle(selected, menuCardW, menuCardH).Render(body)
 }
@@ -1216,12 +1192,6 @@ func renderMenuCard(emoji, label, subtitle string, selected bool) string {
 // renderSettingsCard renders the lower-profile settings card spanning the
 // available content width. emoji + label sit inline.
 func renderSettingsCard(cw int, selected bool) string {
-	// The card's outer width (border included) shouldn't exceed cw. lipgloss
-	// Width sets content width, with a 2-cell border overhead — subtract it.
-	w := cw - 2
-	if w < menuCardW {
-		w = menuCardW
-	}
 	labelStyle := menuCardLabelNormal
 	if selected {
 		labelStyle = menuCardLabelSelected
@@ -1235,20 +1205,18 @@ func renderSettingsCard(cw int, selected bool) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(border).
 		Padding(0, 2).
-		Width(w).
+		Width(max(cw, menuCardW)).
 		Render(body)
 }
 
 // layoutMenuGrid arranges the source cards into a responsive grid. Breakpoints
-// are computed from each card's outer width (content width + 2-cell border).
-// A 1-cell horizontal gap is reserved between cards in a row.
+// are computed from each card's outer width and the gaps between cards.
 func layoutMenuGrid(cards []string, cw int) string {
 	const gap = 2 // horizontal gap between cards (cells)
-	cardOuter := menuCardW + 2
 
 	fitsRow := func(n int) bool {
 		// n cards + (n-1) gap cells must fit in cw.
-		return cw >= n*cardOuter+(n-1)*gap
+		return cw >= n*menuCardW+(n-1)*gap
 	}
 
 	gapStr := strings.Repeat(" ", gap)
@@ -1355,8 +1323,8 @@ func (m model) viewRepoList() string {
 		lines = append(lines,
 			styleDim.Render("  No repositories configured yet."),
 			"",
-			styleDim.Render("  Press ") + styleAccent.Render("a") + styleDim.Render(" to add one via the TUI,"),
-			styleDim.Render("  or ") + styleAccent.Render("e") + styleDim.Render(" to edit the config file directly."),
+			styleDim.Render("  Press ")+styleAccent.Render("a")+styleDim.Render(" to add one via the TUI,"),
+			styleDim.Render("  or ")+styleAccent.Render("e")+styleDim.Render(" to edit the config file directly."),
 			"",
 		)
 	} else {
@@ -1674,7 +1642,7 @@ func Run() error {
 		}
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	_, err = p.Run()
 	return err
 }

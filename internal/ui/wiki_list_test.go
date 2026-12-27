@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
 	"github.com/georgebuilds/packrat/internal/config"
 )
 
@@ -39,16 +41,16 @@ func TestWikiListReceivesTerminalDimensions(t *testing.T) {
 		if got.wikiList.width != termW || got.wikiList.height != termH {
 			t.Fatalf("wikiList dimensions = %dx%d, want %dx%d", got.wikiList.width, got.wikiList.height, termW, termH)
 		}
-		if got.wikiList.searchInput.Width != wantW {
-			t.Fatalf("searchInput.Width = %d, want %d", got.wikiList.searchInput.Width, wantW)
+		if got.wikiList.searchInput.Width() != wantW {
+			t.Fatalf("searchInput.Width = %d, want %d", got.wikiList.searchInput.Width(), wantW)
 		}
 
 		updated, _ := got.wikiList.Update(articleFetchedMsg{
 			title: "Go",
 			text:  strings.Repeat("word ", 60),
 		})
-		if updated.articleViewport.Width != wantW || updated.articleViewport.Height != wantH {
-			t.Fatalf("articleViewport = %dx%d, want %dx%d", updated.articleViewport.Width, updated.articleViewport.Height, wantW, wantH)
+		if updated.articleViewport.Width() != wantW || updated.articleViewport.Height() != wantH {
+			t.Fatalf("articleViewport = %dx%d, want %dx%d", updated.articleViewport.Width(), updated.articleViewport.Height(), wantW, wantH)
 		}
 	})
 
@@ -71,8 +73,8 @@ func TestWikiListReceivesTerminalDimensions(t *testing.T) {
 			title: "Go",
 			text:  strings.Repeat("word ", 60),
 		})
-		if updated.articleViewport.Width != wantW || updated.articleViewport.Height != wantH {
-			t.Fatalf("articleViewport = %dx%d, want %dx%d", updated.articleViewport.Width, updated.articleViewport.Height, wantW, wantH)
+		if updated.articleViewport.Width() != wantW || updated.articleViewport.Height() != wantH {
+			t.Fatalf("articleViewport = %dx%d, want %dx%d", updated.articleViewport.Width(), updated.articleViewport.Height(), wantW, wantH)
 		}
 	})
 }
@@ -104,7 +106,7 @@ func TestWikiListBackReloadsManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	next, _ = m.updateWikiList(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.updateWikiList(tea.KeyPressMsg{Code: tea.KeyEsc})
 	got := next.(model)
 
 	if got.state != stateMenu {
@@ -116,5 +118,37 @@ func TestWikiListBackReloadsManifest(t *testing.T) {
 	search := NewSearchModel(got.manifest)
 	if len(search.results) != 1 || search.results[0].Name != "Go" {
 		t.Fatalf("search results after returning from wikiList = %+v, want Go", search.results)
+	}
+}
+
+func TestWikiArticleReflowsAndScrollsAfterResize(t *testing.T) {
+	m := newWikiListModel("").withDimensions(120, 30)
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m, _ = m.Update(tea.PasteMsg{Content: "東京 café"})
+	if got := m.searchInput.Value(); got != "東京 café" {
+		t.Fatalf("search input = %q", got)
+	}
+
+	m, _ = m.Update(articleFetchedMsg{title: "Tokyo", text: strings.Repeat("東京 café ", 160) + "finish"})
+	wideLines := m.articleViewport.TotalLineCount()
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 48, Height: 18})
+	narrowLines := m.articleViewport.TotalLineCount()
+	if narrowLines <= wideLines || !strings.HasSuffix(m.articleViewport.GetContent(), "finish") {
+		t.Fatalf("resize lost content or failed to reflow: wide=%d, narrow=%d", wideLines, narrowLines)
+	}
+	for _, line := range strings.Split(m.articleViewport.GetContent(), "\n") {
+		if lipgloss.Width(line) > m.articleViewport.Width() {
+			t.Fatalf("line exceeds viewport width: %q", line)
+		}
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if m.articleViewport.YOffset() == 0 {
+		t.Fatal("page down did not scroll the resized viewport")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m, _ = m.Update(tea.PasteMsg{Content: "x"})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil || !strings.Contains(m.View(), "depth must be an integer") {
+		t.Fatal("invalid depth did not keep the form open with a validation message")
 	}
 }

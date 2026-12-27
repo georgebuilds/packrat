@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 const (
@@ -74,7 +74,6 @@ var (
 	// with an inset title row, key/value body, and a colour-coded size bar.
 	hfPanelStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.AdaptiveColor{Light: colorBorder, Dark: colorAmber}).
 			Padding(1, 3)
 
 	hfSizeBarGreen = lipgloss.NewStyle().
@@ -90,25 +89,24 @@ var (
 			Foreground(lipgloss.Color(colorBorder))
 
 	// menuCardBorderDim is the border color for an unselected menu card.
-	// Adaptive so dim grey reads well against both light and dark terminals.
-	menuCardBorderDim = lipgloss.AdaptiveColor{Light: colorBorder, Dark: colorBorder}
+	menuCardBorderDim = lipgloss.Color(colorBorder)
 
 	// menuCardBorderSelected uses the accent (amber) on both themes — this is
 	// the same accent used for ▸ cursors and the OSM panel's border.
-	menuCardBorderSelected = lipgloss.AdaptiveColor{Light: colorAmber, Dark: colorAmber}
+	menuCardBorderSelected = lipgloss.Color(colorAmber)
 
 	// menuCardLabelSelected is brighter (and bold) for the selected card so
 	// the card's label pops alongside the accent border.
 	menuCardLabelSelected = lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{Light: colorAmber, Dark: colorAmber}).
+				Foreground(lipgloss.Color(colorAmber)).
 				Bold(true)
 
 	menuCardLabelNormal = lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{Light: colorWhite, Dark: colorWhite}).
+				Foreground(lipgloss.Color(colorWhite)).
 				Bold(true)
 
 	menuCardSubtitle = lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{Light: colorMuted, Dark: colorMuted})
+				Foreground(lipgloss.Color(colorMuted))
 
 	menuCardEmoji = lipgloss.NewStyle().Bold(true)
 )

@@ -3,9 +3,9 @@ package ui
 import (
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/georgebuilds/packrat/internal/config"
 )
@@ -54,7 +54,6 @@ func NewSearchModel(manifest *config.Manifest) SearchModel {
 	in := textinput.New()
 	in.Placeholder = "Search archives…"
 	in.CharLimit = 200
-	in.Focus()
 
 	m := SearchModel{
 		manifest: manifest,
@@ -136,17 +135,11 @@ func buildCorpus(mf *config.Manifest) []SearchResult {
 	return out
 }
 
-// Init returns the input-blink command so the textinput cursor blinks while
-// the overlay is up.
-func (m SearchModel) Init() tea.Cmd {
-	return textinput.Blink
-}
-
 // Update handles input keystrokes (filtering as the user types) and cursor
 // navigation through the result list. Enter and esc are intercepted by the
 // host model in app.go.
 func (m SearchModel) Update(msg tea.Msg) (SearchModel, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "up":
 			if m.cursor > 0 {

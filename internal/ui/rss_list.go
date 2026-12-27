@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/georgebuilds/packrat/internal/config"
 )
 
@@ -32,7 +32,7 @@ func (m rssListModel) Init() tea.Cmd {
 
 func (m rssListModel) Update(msg tea.Msg) (rssListModel, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "up", "k":
 			if m.cursor > 0 {

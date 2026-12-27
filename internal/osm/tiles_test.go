@@ -46,6 +46,7 @@ func TestTileIsCachedUnderRequestedStyle(t *testing.T) {
 
 func TestSaveToCacheAtomicUnderConcurrentReadWrite(t *testing.T) {
 	cache := NewTileCache(t.TempDir())
+	reader := NewTileCache(cache.baseDir)
 	img := image.NewRGBA(image.Rect(0, 0, 128, 128))
 	for y := 0; y < 128; y++ {
 		for x := 0; x < 128; x++ {
@@ -80,7 +81,7 @@ func TestSaveToCacheAtomicUnderConcurrentReadWrite(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
-				if _, err := cache.loadCached(path); err != nil {
+				if _, err := reader.loadCached(path); err != nil {
 					select {
 					case errCh <- err:
 					default:
