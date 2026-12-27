@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/osm"
 )
@@ -20,10 +20,10 @@ func TestDrawnMapSelectionPromptsForDownloadableRegion(t *testing.T) {
 	m := NewOSMMapModel(36, -95, 12)
 	m.mode = modeDraw
 	m.Selection = &osm.BoundingBox{MinLat: 35, MaxLat: 37, MinLng: -96, MaxLng: -94}
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	updated := next.(OSMMapModel)
-	if updated.Done || !strings.Contains(updated.View(), "Geofabrik") {
-		t.Fatalf("expected Geofabrik guidance before saving, done=%v view=%q", updated.Done, updated.View())
+	if updated.Done || !strings.Contains(updated.View().Content, "Geofabrik") {
+		t.Fatalf("expected Geofabrik guidance before saving, done=%v view=%q", updated.Done, updated.View().Content)
 	}
 }
 
@@ -33,7 +33,7 @@ func TestMapSavesConfirmedGeofabrikRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := model{state: stateOSMMap, manifestPath: path}
-	m.osmMap = NewOSMMapModel(36, -95, 12).openRegionLookup()
+	m.osmMap, _ = NewOSMMapModel(36, -95, 12).openRegionLookup()
 	m.osmMap.regionRequest = 1
 	next, _ := m.updateOSMMap(regionLookupMsg{request: 1, region: &osm.Region{
 		Name: "Oklahoma", Source: "geofabrik", URL: "https://download.geofabrik.de/north-america/us/oklahoma-latest.osm.pbf",
@@ -43,10 +43,10 @@ func TestMapSavesConfirmedGeofabrikRegion(t *testing.T) {
 	if err != nil || len(before.OSMRegions) != 0 {
 		t.Fatalf("catalogue lookup persisted before confirmation: %v", err)
 	}
-	if !strings.Contains(m.osmMap.View(), "Oklahoma") {
+	if !strings.Contains(m.osmMap.View().Content, "Oklahoma") {
 		t.Fatal("confirmation omits region name")
 	}
-	_, _ = m.updateOSMMap(tea.KeyMsg{Type: tea.KeyEnter})
+	_, _ = m.updateOSMMap(tea.KeyPressMsg{Code: tea.KeyEnter})
 	after, err := config.LoadManifest(path)
 	if err != nil {
 		t.Fatal(err)
@@ -57,15 +57,15 @@ func TestMapSavesConfirmedGeofabrikRegion(t *testing.T) {
 }
 
 func TestReopenedMapLookupIgnoresCancelledResult(t *testing.T) {
-	m := NewOSMMapModel(36, -95, 12).openRegionLookup()
+	m, _ := NewOSMMapModel(36, -95, 12).openRegionLookup()
 	m.searchInput.SetValue("Oklahoma")
-	pending, cmd := m.updateRegionLookup(tea.KeyMsg{Type: tea.KeyEnter})
+	pending, cmd := m.updateRegionLookup(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("expected a pending lookup")
 	}
 	inflight := pending.(OSMMapModel)
-	cancelled, _ := inflight.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	reopened := cancelled.(OSMMapModel).openRegionLookup()
+	cancelled, _ := inflight.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	reopened, _ := cancelled.(OSMMapModel).openRegionLookup()
 	next, _ := reopened.Update(regionLookupMsg{request: inflight.regionRequest, region: &osm.Region{Name: "Oklahoma"}})
 	if got := next.(OSMMapModel); got.mode != modeRegionLookup || got.Region != nil {
 		t.Fatal("cancelled lookup replaced the reopened picker")

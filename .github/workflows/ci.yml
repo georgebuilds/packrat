@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   docs:
     name: Validate README
@@ -54,6 +61,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+          check-latest: true
 
       - name: Build
         if: needs.docs.outputs.readme_only != 'true'
@@ -97,6 +105,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+          check-latest: true
 
       - name: Build
         if: needs.docs.outputs.readme_only != 'true'
@@ -104,9 +113,34 @@ jobs:
 
       - name: Smoke test
         if: needs.docs.outputs.readme_only != 'true'
-        run: |
-          ./packrat --version
+        run: ./packrat --version
         shell: bash
+
+      - name: Test terminal models with Go 1.26
+        if: needs.docs.outputs.readme_only != 'true'
+        run: go test ./internal/ui
+
+      - name: Smoke test the macOS terminal with Go 1.26
+        if: runner.os == 'macOS' && needs.docs.outputs.readme_only != 'true'
+        run: python3 scripts/smoke-tui.py ./packrat
+
+      - if: needs.docs.outputs.readme_only != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          check-latest: true
+
+      - name: Build and test with Go 1.27
+        if: needs.docs.outputs.readme_only != 'true'
+        shell: bash
+        run: |
+          go build ./cmd/packrat
+          ./packrat --version
+          go test ./...
+
+      - name: Smoke test the macOS terminal with Go 1.27
+        if: runner.os == 'macOS' && needs.docs.outputs.readme_only != 'true'
+        run: python3 scripts/smoke-tui.py ./packrat
 
       - name: Require README validation
         if: always()
@@ -114,3 +148,31 @@ jobs:
         env:
           DOCS_RESULT: ${{ needs.docs.result }}
         run: test "$DOCS_RESULT" = success
+
+  release-smoke:
+    needs: docs
+    if: needs.docs.outputs.readme_only != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26", "1.27"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --skip=chocolatey
+
+      - name: Verify and extract release archives
+        run: bash scripts/smoke-release.sh dist

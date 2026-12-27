@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/hf"
@@ -21,11 +21,11 @@ import (
 type hfMode int
 
 const (
-	hfModeList hfMode = iota
-	hfModeAddInput     // step 1: owner/name textinput
-	hfModeEstimating   // step 2: async Tree() in flight, spinner
-	hfModeConfirm      // step 3: confirmation panel with size estimate
-	hfModeAddError     // off-ramp from estimating: surface error, allow add-anyway
+	hfModeList       hfMode = iota
+	hfModeAddInput          // step 1: owner/name textinput
+	hfModeEstimating        // step 2: async Tree() in flight, spinner
+	hfModeConfirm           // step 3: confirmation panel with size estimate
+	hfModeAddError          // off-ramp from estimating: surface error, allow add-anyway
 )
 
 // hfEstimateMsg carries the result of a hf.Tree() projection back into the
@@ -43,11 +43,12 @@ type hfSavedMsg struct{ err error }
 // hfListModel owns the entire HF Models flow: the configured-models list and
 // the linear add-a-model wizard (input → estimate → confirm → save).
 type hfListModel struct {
-	manifestPath string
-	models       []config.HFModel
-	cursor       int
-	width        int
-	height       int
+	manifestPath    string
+	models          []config.HFModel
+	cursor          int
+	width           int
+	height          int
+	lightBackground bool
 
 	mode    hfMode
 	back    bool   // signal to parent: return to main menu
@@ -79,7 +80,7 @@ func newHFListModel(manifestPath string) hfListModel {
 	in := textinput.New()
 	in.Placeholder = "owner/name (e.g. openai-community/gpt2)"
 	in.CharLimit = 200
-	in.Width = fallbackWidth - 10
+	in.SetWidth(fallbackWidth - 10)
 
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
@@ -95,17 +96,21 @@ func newHFListModel(manifestPath string) hfListModel {
 
 func (m hfListModel) Init() tea.Cmd { return nil }
 
+func (m hfListModel) withDimensions(width, height int) hfListModel {
+	if width > 0 {
+		m.width = width
+		m.addInput.SetWidth(max(20, width-18))
+	}
+	if height > 0 {
+		m.height = height
+	}
+	return m
+}
+
 func (m hfListModel) Update(msg tea.Msg) (hfListModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		w := msg.Width - 18
-		if w < 20 {
-			w = 20
-		}
-		m.addInput.Width = w
-		return m, nil
+		return m.withDimensions(msg.Width, msg.Height), nil
 
 	case spinner.TickMsg:
 		if !m.estimating {
@@ -152,13 +157,26 @@ func (m hfListModel) Update(msg tea.Msg) (hfListModel, tea.Cmd) {
 		m.mode = hfModeList
 		return m, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+	}
+	if m.mode == hfModeAddInput {
+		return m.updateAddInput(msg)
 	}
 	return m, nil
 }
 
-func (m hfListModel) handleKey(msg tea.KeyMsg) (hfListModel, tea.Cmd) {
+func (m hfListModel) updateAddInput(msg tea.Msg) (hfListModel, tea.Cmd) {
+	prev := m.addInput.Value()
+	var cmd tea.Cmd
+	m.addInput, cmd = m.addInput.Update(msg)
+	if m.addInput.Value() != prev {
+		m.addErr = ""
+	}
+	return m, cmd
+}
+
+func (m hfListModel) handleKey(msg tea.KeyPressMsg) (hfListModel, tea.Cmd) {
 	switch m.mode {
 	case hfModeList:
 		switch msg.String() {
@@ -178,8 +196,8 @@ func (m hfListModel) handleKey(msg tea.KeyMsg) (hfListModel, tea.Cmd) {
 			m.mode = hfModeAddInput
 			m.addInput.SetValue("")
 			m.addErr = ""
-			m.addInput.Focus()
-			return m, textinput.Blink
+			cmd := m.addInput.Focus()
+			return m, cmd
 		case "e":
 			if len(m.models) == 0 {
 				return m, nil
@@ -214,11 +232,7 @@ func (m hfListModel) handleKey(msg tea.KeyMsg) (hfListModel, tea.Cmd) {
 			m.mode = hfModeEstimating
 			return m, tea.Batch(m.spinner.Tick, fetchHFEstimate(owner, name))
 		default:
-			var cmd tea.Cmd
-			m.addInput, cmd = m.addInput.Update(msg)
-			// Live-validate without surfacing an error until the user submits.
-			m.addErr = ""
-			return m, cmd
+			return m.updateAddInput(msg)
 		}
 
 	case hfModeEstimating:
@@ -229,7 +243,8 @@ func (m hfListModel) handleKey(msg tea.KeyMsg) (hfListModel, tea.Cmd) {
 			m.pendingOwner = ""
 			m.pendingName = ""
 			m.mode = hfModeAddInput
-			return m, textinput.Blink
+			cmd := m.addInput.Focus()
+			return m, cmd
 		}
 
 	case hfModeConfirm:
@@ -246,7 +261,8 @@ func (m hfListModel) handleKey(msg tea.KeyMsg) (hfListModel, tea.Cmd) {
 		switch msg.String() {
 		case "esc":
 			m.mode = hfModeAddInput
-			return m, textinput.Blink
+			cmd := m.addInput.Focus()
+			return m, cmd
 		case "enter":
 			// Add anyway with no estimate.
 			m.pendingFiles = nil
@@ -489,7 +505,8 @@ func (m hfListModel) viewConfirm() string {
 		rows = append(rows, "", styleError.Render("✗ "+m.addErr))
 	}
 
-	panel := hfPanelStyle.Width(bodyW + 2).Render(strings.Join(rows, "\n"))
+	border := lipgloss.LightDark(!m.lightBackground)(lipgloss.Color(colorBorder), lipgloss.Color(colorAmber))
+	panel := hfPanelStyle.BorderForeground(border).Width(bodyW + 2).Render(strings.Join(rows, "\n"))
 
 	// Centre the panel inside the available content width.
 	cw := m.width - 8

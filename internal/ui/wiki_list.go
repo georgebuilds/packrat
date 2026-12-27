@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/georgebuilds/packrat/internal/config"
 	"github.com/georgebuilds/packrat/internal/wiki"
@@ -66,6 +66,7 @@ type wikiListModel struct {
 
 	// article
 	articleViewport viewport.Model
+	articleText     string
 	articleTitle    string
 	articleURL      string
 	articleLoading  bool
@@ -88,14 +89,14 @@ func newWikiListModel(manifestPath string) wikiListModel {
 	si := textinput.New()
 	si.Placeholder = "Search Wikipedia…"
 	si.CharLimit = 200
-	si.Width = fallbackWidth - 10
+	si.SetWidth(fallbackWidth - 10)
 
 	di := textinput.New()
 	di.Placeholder = "0 (just this page)"
 	di.CharLimit = 1
-	di.Width = 8
+	di.SetWidth(8)
 
-	vp := viewport.New(fallbackWidth-8, 20)
+	vp := viewport.New(viewport.WithWidth(fallbackWidth-8), viewport.WithHeight(20))
 
 	return wikiListModel{
 		manifestPath:    manifestPath,
@@ -107,16 +108,21 @@ func newWikiListModel(manifestPath string) wikiListModel {
 }
 
 func (m wikiListModel) withDimensions(width, height int) wikiListModel {
+	oldWidth := m.articleViewport.Width()
 	if width > 0 {
 		m.width = width
 		vpW := wikiViewportW(width)
-		m.searchInput.Width = vpW
-		m.articleViewport.Width = vpW
+		m.searchInput.SetWidth(vpW)
+		m.articleViewport.SetWidth(vpW)
 	}
 	if height > 0 {
 		m.height = height
-		m.articleViewport.Height = wikiViewportH(height)
+		m.articleViewport.SetHeight(wikiViewportH(height))
 	}
+	if m.articleText != "" && m.articleViewport.Width() != oldWidth {
+		m.articleViewport.SetContent(lipgloss.Wrap(m.articleText, m.articleViewport.Width(), ""))
+	}
+	m.articleViewport.SetYOffset(m.articleViewport.YOffset())
 	return m
 }
 
@@ -153,8 +159,9 @@ func (m wikiListModel) Update(msg tea.Msg) (wikiListModel, tea.Cmd) {
 			m.articleSaveErr = nil
 			vpW := wikiViewportW(m.width)
 			vpH := wikiViewportH(m.height)
-			m.articleViewport = viewport.New(vpW, vpH)
-			m.articleViewport.SetContent(wordWrap(msg.text, vpW))
+			m.articleText = msg.text
+			m.articleViewport = viewport.New(viewport.WithWidth(vpW), viewport.WithHeight(vpH))
+			m.articleViewport.SetContent(lipgloss.Wrap(m.articleText, vpW, ""))
 			m.mode = wikiModeArticleView
 		}
 		return m, nil
@@ -169,14 +176,25 @@ func (m wikiListModel) Update(msg tea.Msg) (wikiListModel, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
 
-	return m, nil
+	return m.updateInput(msg)
 }
 
-func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
+func (m wikiListModel) updateInput(msg tea.Msg) (wikiListModel, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m.mode {
+	case wikiModeSearch:
+		m.searchInput, cmd = m.searchInput.Update(msg)
+	case wikiModeAddOptions:
+		m.depthInput, cmd = m.depthInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m wikiListModel) handleKey(msg tea.KeyPressMsg) (wikiListModel, tea.Cmd) {
 	switch m.mode {
 	case wikiModeList:
 		switch msg.String() {
@@ -194,8 +212,8 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 			m.mode = wikiModeSearch
 			m.searchInput.SetValue("")
 			m.searchErr = nil
-			m.searchInput.Focus()
-			return m, textinput.Blink
+			cmd := m.searchInput.Focus()
+			return m, cmd
 		}
 
 	case wikiModeSearch:
@@ -215,17 +233,15 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 				return searchResultsMsg{results, err}
 			}
 		default:
-			var cmd tea.Cmd
-			m.searchInput, cmd = m.searchInput.Update(msg)
-			return m, cmd
+			return m.updateInput(msg)
 		}
 
 	case wikiModeSearchResults:
 		switch msg.String() {
 		case "esc":
 			m.mode = wikiModeSearch
-			m.searchInput.Focus()
-			return m, textinput.Blink
+			cmd := m.searchInput.Focus()
+			return m, cmd
 		case "up", "k":
 			if m.searchCursor > 0 {
 				m.searchCursor--
@@ -255,8 +271,8 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 				m.mode = wikiModeAddOptions
 				m.depthInput.SetValue("")
 				m.addErr = ""
-				m.depthInput.Focus()
-				return m, textinput.Blink
+				cmd := m.depthInput.Focus()
+				return m, cmd
 			}
 		default:
 			var cmd tea.Cmd
@@ -291,9 +307,7 @@ func (m wikiListModel) handleKey(msg tea.KeyMsg) (wikiListModel, tea.Cmd) {
 			m.depthInput.Blur()
 			return m, m.saveToManifestWithDepth(depth)
 		default:
-			var cmd tea.Cmd
-			m.depthInput, cmd = m.depthInput.Update(msg)
-			return m, cmd
+			return m.updateInput(msg)
 		}
 	}
 
@@ -516,33 +530,4 @@ func wikiViewportH(termH int) int {
 		return 5
 	}
 	return h
-}
-
-// wordWrap wraps text at word boundaries to fit within width columns.
-func wordWrap(text string, width int) string {
-	if width <= 0 {
-		return text
-	}
-	var b strings.Builder
-	for _, para := range strings.Split(text, "\n") {
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			b.WriteByte('\n')
-			continue
-		}
-		lineLen := 0
-		for i, w := range words {
-			if i > 0 && lineLen+1+len(w) > width {
-				b.WriteByte('\n')
-				lineLen = 0
-			} else if i > 0 {
-				b.WriteByte(' ')
-				lineLen++
-			}
-			b.WriteString(w)
-			lineLen += len(w)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
 }

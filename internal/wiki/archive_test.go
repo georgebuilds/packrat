@@ -1,6 +1,8 @@
 package wiki
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +44,60 @@ func TestChangedSnapshotUsesOneResponse(t *testing.T) {
 		t.Fatalf("unchanged response: metadata=%+v action=%q requests=%d err=%v", meta, action, requests.Load(), err)
 	}
 
+}
+
+func TestSyncStoresDecodedSnapshotAndRejectsTruncatedGzip(t *testing.T) {
+	const body = "<html>Packrat archive – 東京</html>"
+	var payload bytes.Buffer
+	compressor := gzip.NewWriter(&payload)
+	if _, err := compressor.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var truncated atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		data := payload.Bytes()
+		if truncated.Load() {
+			data = data[:len(data)-8] // Omit the gzip footer after the decoded payload.
+		}
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	manifestPath := filepath.Join(root, "packrat.toml")
+	if err := config.WriteManifest(manifestPath, &config.Manifest{
+		Settings:  config.Settings{StorageBase: root},
+		WikiPages: []config.WikiPage{{Name: "Example", URL: server.URL, Enabled: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := Sync(manifestPath)
+	if err != nil || len(results) != 1 || results[0].Error != nil || results[0].Action != "archived" || results[0].Size != int64(len(body)) {
+		t.Fatalf("gzip sync = %+v, %v", results, err)
+	}
+
+	truncated.Store(true)
+	results, err = Sync(manifestPath)
+	if err != nil || len(results) != 1 || results[0].Error == nil {
+		t.Fatalf("truncated gzip sync = %+v, %v", results, err)
+	}
+
+	dir, db, err := openPageStore("Example", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := string(readLatestSnapshot(dir, db, server.URL)); got != body {
+		t.Fatalf("decoded snapshot = %q, want %q", got, body)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".html") {
+		t.Fatalf("archive must contain only the valid snapshot: %v, %v", files, err)
+	}
 }
 
 func TestSyncRejectsEmptyStorageBase(t *testing.T) {
