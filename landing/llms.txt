@@ -14,7 +14,7 @@ packrat reconciles a local disk or NAS storage tree against a single declarative
 
 ## Install
 
-[Packrat v0.1.0](https://github.com/georgebuilds/packrat/releases/tag/v0.1.0) provides macOS and Linux tarballs for amd64 and arm64, Linux DEB and RPM packages for both architectures, and a Windows amd64 ZIP. Compare the SHA-256 digest of your download with the corresponding entry in [checksums.txt](https://github.com/georgebuilds/packrat/releases/download/v0.1.0/checksums.txt). For example, run `sha256sum packrat_0.1.0_linux_amd64.tar.gz` on Linux before extracting the archive.
+The [latest Packrat release](https://github.com/georgebuilds/packrat/releases/latest) provides macOS and Linux tarballs for amd64 and arm64, Linux DEB and RPM packages for both architectures, and a Windows amd64 ZIP. Download the asset and its matching [checksums.txt](https://github.com/georgebuilds/packrat/releases/latest/download/checksums.txt) into the same directory. On Linux, run `sha256sum --check --ignore-missing checksums.txt` there before extracting the archive.
 
 On macOS or Linux, install with Homebrew:
 
