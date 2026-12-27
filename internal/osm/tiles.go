@@ -49,6 +49,11 @@ var httpClient = &http.Client{
 	},
 }
 
+// Windows cannot replace a tile while an os.Open handle is reading it.
+// TileCache instances can share a directory, so coordinate in-process readers
+// and replacements across instances.
+var tileCacheFiles sync.RWMutex
+
 type TileCache struct {
 	baseDir     string
 	userAgent   string
@@ -147,6 +152,9 @@ func (tc *TileCache) fetchAndCache(ctx context.Context, style TileStyle, z, x, y
 }
 
 func (tc *TileCache) loadCached(path string) (image.Image, error) {
+	tileCacheFiles.RLock()
+	defer tileCacheFiles.RUnlock()
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -175,7 +183,10 @@ func (tc *TileCache) saveToCache(path string, img image.Image) error {
 		_ = os.Remove(tmpPath)
 		return closeErr
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	tileCacheFiles.Lock()
+	err = os.Rename(tmpPath, path)
+	tileCacheFiles.Unlock()
+	if err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}

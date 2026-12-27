@@ -116,9 +116,9 @@ jobs:
         run: ./packrat --version
         shell: bash
 
-      - name: Test terminal models with Go 1.26
+      - name: Test terminal models and map cache with Go 1.26
         if: needs.docs.outputs.readme_only != 'true'
-        run: go test ./internal/ui
+        run: go test ./internal/ui ./internal/osm
 
       - name: Smoke test the macOS terminal with Go 1.26
         if: runner.os == 'macOS' && needs.docs.outputs.readme_only != 'true'
